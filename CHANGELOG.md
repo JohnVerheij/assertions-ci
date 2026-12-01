@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **TUnit contract tests for #7805 and #7853.** `Pr7805_AsyncDelegateNullabilityTests.cs` pins that a lambda or
+  method group returning `Task<T>`, passed to `Assert.That`, compiles without CS8619 or CS8621;
+  `Pr7853_CompletesWithinTests.cs` pins that `CompletesWithin` gives the result of a `Task<T>`, reports a canceled task
+  as canceled, and stops its timer. Both fail on TUnit 1.87.12, the last release without the fixes.
+
 ### Changed
 
 - **Renovate preset:** no updates of `Microsoft.CodeAnalysis.Common` and `Microsoft.CodeAnalysis.CSharp` in a Roslyn
