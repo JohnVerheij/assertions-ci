@@ -261,6 +261,8 @@ errors, so a regression in generated code fails the build; a runtime regression 
 | `Pr7692_AssertionExtensionXmlDocsTests.cs` | #7692: generated extensions inherit the XML documentation of `[AssertionExtension]` classes and their constructors | XML documentation file |
 | `Pr7788_BecauseKeepsTheValueTests.cs` | #7788: awaiting a chain that ends in `.Because(...)` still gives the value of `HasSingleItem`, `Contains(predicate)`, `IsNotNull` and generated `AssertionResult<T>` assertions | Compile time and runtime |
 | `Pr7793_ValueTypeAssertionResultTests.cs` | #7793: a `[GenerateAssertion]` method that returns `AssertionResult<T>` of a value type compiles, and awaiting it gives `T` | Compile time and runtime |
+| `Pr7805_AsyncDelegateNullabilityTests.cs` | #7805: a lambda or method group that returns `Task<T>` of a non-nullable `T`, passed to `Assert.That`, compiles without CS8619 or CS8621, and `IsNotNull` on a nullable result still gives a non-nullable value | Compile time and runtime |
+| `Pr7853_CompletesWithinTests.cs` | #7853: `CompletesWithin` on a `Task<T>`, or on a function returning one, gives the result; a canceled task or action is reported as canceled; a function that blocks past the limit fails, with a later fault as inner exception; a limit under a millisecond passes only finished work; the failure names the assertion; a passing call stops its timer | Compile time and runtime |
 
 Not covered: #5652 (`FlowSuppressingHostedService` forwards disposal). The type is `internal` to `TUnit.AspNetCore.Core`,
 so only its own test project can reach it, and observing the fix through the public surface needs an ASP.NET Core
