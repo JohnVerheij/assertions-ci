@@ -1,27 +1,30 @@
 """Release gate for dependency minimums.
 
-Compares the dependency minimums of each packed package with those of its last published version on nuget.org. A
-raised minimum reaches every consumer, so the CHANGELOG section of the version must say so: for each raised dependency,
-one line of the section names the dependency in code formatting and gives its new minimum, for example
+Compares the dependency minimums of each packed package with those of its baseline, the highest version on nuget.org
+that is not above the packed one: the version before it, or the version itself once it is published. A raised minimum
+reaches every consumer, so the CHANGELOG section of the version must say so: for each raised dependency, one entry of
+the section (a list item, also one wrapped over several lines) names the dependency in code formatting and gives its
+new minimum, not as the old one after "from", for example
 
   - **`TUnit.Assertions`** and **`TUnit.Core`** minimum versions raised from 1.85.0 to 1.90.2.
 
 Only a target framework the published version also has is compared. A dependency the published version did not have
 is new, not raised; one it had without a lower bound had no minimum, so a lower bound added later is a raise. The check
-is enforced (exit code 1 when a line is missing) for a raise in a package that is not on nuget.org yet, on a release
+is enforced (exit code 1 when an entry is missing) for a raise in a package that is not on nuget.org yet, on a release
 build and on any build whose CHANGELOG.md has a heading for the version, also one with nothing under it: a release pull
 request; on other builds it is a notice. A package version that is already on nuget.org, after its release or as one
 package of a partly published release, is compared with itself as published, so a dependency update since then is a
-notice. A notice names the line the next release needs, so the update still merges, and that line under [Unreleased]
-answers it. The adapter's dependency on its own core package (same version, lockstep) is not checked.
+notice. A notice names the entry the next release needs, so the update still merges, and that entry under
+[Unreleased] answers it. The adapter's dependency on its own core package (same version, lockstep) is not checked.
 
 Environment:
   PACKAGE         package name without the .TUnit suffix, for example LogAssertions
   RELEASE         'true' on a release build, otherwise 'false'
   FLAT_CONTAINER  optional, the flat container base URL (default https://api.nuget.org/v3-flatcontainer/)
 Usage: dependency_minimums.py <artifacts-dir> <CHANGELOG.md>
-Exit code 1 when an enforced section lacks a line, or on a release build when the comparison fails, for example when
-nuget.org cannot be read (on other builds that is a warning).
+Exit code 1 on wrong usage, when the CHANGELOG or a packed package cannot be read, when the packed packages differ in
+version, when an enforced section lacks an entry, and on a release build when the comparison with nuget.org fails, for
+example when nuget.org cannot be read (on other builds that is a warning).
 """
 
 from __future__ import annotations
@@ -36,12 +39,17 @@ import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 from dataclasses import dataclass
 from typing import Callable
 
 from release_notes import extract
 
 DEFAULT_FLAT_CONTAINER = "https://api.nuget.org/v3-flatcontainer/"
+HEADING = re.compile(r"#{1,6}(?:\s|$)")
+BULLET_ITEM = re.compile(r"[-*+]\s")
+ORDERED_ITEM = re.compile(r"(\d{1,9})[.)]\s")
+AFTER_FROM = re.compile(r"\bfrom\s*[`*_]*$", re.IGNORECASE)   # "from" right before a version, also formatted
 
 Fetch = Callable[[str], dict]
 FetchText = Callable[[str], str]
@@ -83,6 +91,7 @@ def http_fetch(url: str) -> dict:
 
 
 def http_text(url: str) -> str:
+    """GETs a text document, such as a .nuspec."""
     request = urllib.request.Request(url, headers={"User-Agent": "assertions-ci"})
     with urllib.request.urlopen(request, timeout=30) as response:
         return response.read().decode("utf-8-sig")
@@ -94,8 +103,13 @@ def normalize(version: str) -> str:
 
 
 def listed_versions(fetch: Fetch, flat_container: str, package_id: str) -> list[str]:
+    """The versions of the package on nuget.org; a ValueError when the response is not a list of versions."""
     url = f"{flat_container.rstrip('/')}/{package_id.lower()}/index.json"
-    return [normalize(version) for version in fetch(url).get("versions", [])]
+    data = fetch(url)
+    versions = data.get("versions", []) if isinstance(data, dict) else None
+    if not isinstance(versions, list) or not all(isinstance(version, str) for version in versions):
+        raise ValueError(f"{url} did not return a list of versions")
+    return [normalize(version) for version in versions]
 
 
 def version_key(version: str) -> tuple:
@@ -111,7 +125,7 @@ def version_key(version: str) -> tuple:
 
 def minimum(version_range: str) -> str | None:
     """The lower bound of a NuGet version range: '1.2.0' and '[1.2.0, )' give 1.2.0, '(, 2.0]' gives None. An exclusive
-    lower bound counts as its version; dotnet pack never writes one."""
+    lower bound counts as its version."""
     text = version_range.strip()
     if text.startswith(("[", "(")):
         text = text[1:].split(",", 1)[0].rstrip("])").strip()
@@ -119,10 +133,12 @@ def minimum(version_range: str) -> str | None:
 
 
 def local_name(tag: str) -> str:
+    """An XML tag without its namespace."""
     return tag.rsplit("}", 1)[-1]
 
 
 def parse_nuspec(xml: str) -> Nuspec:
+    """The ID, version and dependency minimums of a .nuspec, with or without the nuspec namespace."""
     root = ET.fromstring(xml)
     metadata = next((element for element in root if local_name(element.tag) == "metadata"), None)
     fields = {} if metadata is None else {local_name(element.tag): (element.text or "").strip() for element in metadata}
@@ -142,6 +158,7 @@ def parse_nuspec(xml: str) -> Nuspec:
 
 
 def read_packed(nupkg_path: str) -> Nuspec:
+    """The .nuspec at the root of a packed package."""
     with zipfile.ZipFile(nupkg_path) as archive:
         names = [name for name in archive.namelist() if "/" not in name and name.endswith(".nuspec")]
         if len(names) != 1:
@@ -171,6 +188,11 @@ def raises(packed: Nuspec, baseline: Nuspec, skipped: set[str]) -> list[Raise]:
     return merge([Raise(dep, old, new, tuple(sorted(fws))) for (dep, old, new), fws in found.items()])
 
 
+def identity(item: Raise) -> tuple[str, str]:
+    """A raise by dependency ID and new minimum, without regard to case."""
+    return (item.dependency.lower(), normalize(item.new))
+
+
 def floor_key(version: str | None) -> tuple:
     """Orders old minimums, with no minimum (None) below every version."""
     return () if version is None else (version_key(version),)
@@ -178,18 +200,21 @@ def floor_key(version: str | None) -> tuple:
 
 def merge(items: list[Raise]) -> list[Raise]:
     """One entry per dependency and new minimum, across frameworks and packages: the lowest old minimum and the union
-    of the frameworks. The CHANGELOG line names the new minimum, which is what a consumer must have."""
+    of the frameworks. The CHANGELOG entry names the new minimum, which is what a consumer must have."""
+    firsts: dict[tuple[str, str], Raise] = {}
     olds: dict[tuple[str, str], str | None] = {}
     frameworks: dict[tuple[str, str], set[str]] = {}
     for item in items:
-        key = (item.dependency, item.new)
-        if key not in olds or floor_key(item.old) < floor_key(olds[key]):
+        key = identity(item)
+        if key not in firsts:
+            firsts[key], olds[key] = item, item.old
+        elif floor_key(item.old) < floor_key(olds[key]):
             olds[key] = item.old
         frameworks.setdefault(key, set()).update(item.frameworks)
-    return sorted(
-        (Raise(dep, olds[(dep, new)], new, tuple(sorted(frameworks[(dep, new)]))) for dep, new in olds),
-        key=lambda item: (item.dependency, version_key(item.new)),
-    )
+    merged = [
+        Raise(first.dependency, olds[key], first.new, tuple(sorted(frameworks[key]))) for key, first in firsts.items()
+    ]
+    return sorted(merged, key=lambda raised: (raised.dependency.lower(), version_key(raised.new)))
 
 
 def suggested_lines(items: list[Raise], every: list[Raise] | None = None) -> list[str]:
@@ -197,10 +222,11 @@ def suggested_lines(items: list[Raise], every: list[Raise] | None = None) -> lis
     framework, among every raise found (by default the items), gets one line per framework, also when the CHANGELOG
     already names the raise of another framework."""
     pool = items if every is None else every
-    split = {item.dependency for item in pool if sum(other.dependency == item.dependency for other in pool) > 1}
+    ids = [item.dependency.lower() for item in pool]
+    split = {dependency for dependency in ids if ids.count(dependency) > 1}
     groups: dict[tuple[str | None, str, tuple[str, ...]], list[str]] = {}
     for item in items:
-        where = item.frameworks if item.dependency in split else ()
+        where = item.frameworks if item.dependency.lower() in split else ()
         groups.setdefault((item.old, item.new, where), []).append(f"**`{item.dependency}`**")
     lines = []
     for (old, new, where), names in sorted(groups.items(), key=lambda group: (version_key(group[0][1]), group[0][2])):
@@ -211,17 +237,52 @@ def suggested_lines(items: list[Raise], every: list[Raise] | None = None) -> lis
     return lines
 
 
+def entries(section: str) -> list[str]:
+    """The entries of a section: list items, headings and paragraphs, each wrapped over several lines joined into one
+    (CommonMark's rules for where a heading or list item starts). HTML comments do not count."""
+    found: list[str] = []
+    continues = False
+    ordered = False
+    indent = 0
+    for line in re.sub(r"<!--.*?-->", "", section, flags=re.S).splitlines():
+        text = line.strip()
+        if not text:
+            continues = False
+            continue
+        heading = HEADING.match(text)
+        number = ORDERED_ITEM.match(text)
+        depth = len(line) - len(line.lstrip())
+        # An ordered item breaks into a wrapped entry only as the first item (1) or as the next item of the ordered list
+        # the entry is in, which starts no deeper than the entry; a deeper line such as "2026. Now ..." is wrapped text.
+        next_item = ordered and depth <= indent
+        starts = heading or BULLET_ITEM.match(text) or (number and (number.group(1) == "1" or next_item))
+        if continues and not starts:
+            found[-1] += " " + text
+        else:
+            found.append(text)
+            ordered, indent = bool(number), depth
+        continues = not heading
+    return found
+
+
 def mentioned(section: str, item: Raise) -> bool:
-    """A line of the section names the dependency in code formatting and gives its new minimum (any case)."""
+    """An entry of the section names the dependency in code formatting and gives its new minimum, not as the old one
+    after "from" (any case)."""
     version = re.compile(rf"(?<![\w.]){re.escape(item.new)}(?![\w-]|\.[\w-])", re.IGNORECASE)
     name = f"`{item.dependency}`".lower()
-    return any(name in line.lower() and version.search(line) for line in section.splitlines())
+    for entry in entries(section):
+        if name in entry.lower():
+            for match in version.finditer(entry):
+                if not AFTER_FROM.search(entry[: match.start()]):
+                    return True
+    return False
 
 
-def compare(packed: Nuspec, skipped: set[str], fetch, fetch_text: FetchText, flat_container: str) -> Comparison:
+def compare(packed: Nuspec, skipped: set[str], fetch: Fetch, fetch_text: FetchText, flat_container: str) -> Comparison:
+    """Compares a packed package with its baseline on nuget.org."""
     published = listed_versions(fetch, flat_container, packed.id)
     baseline = baseline_version(published, packed.version)
-    is_published = normalize(packed.version) in published
+    is_published = any(version_key(version) == version_key(packed.version) for version in published)
     if baseline is None:
         return Comparison(packed.id, None, is_published, ())
     lower = packed.id.lower()
@@ -240,10 +301,8 @@ def changelog_section(changelog: str, version: str) -> str | None:
 
 def advice(comparisons: list[Comparison], items: list[Raise], where: str, every: list[Raise]) -> str:
     """The message for raised minimums that the CHANGELOG does not name, with the lines to add."""
-    keys = {(item.dependency, item.new) for item in items}
-    baselines = {
-        c.baseline for c in comparisons if c.baseline and any((r.dependency, r.new) in keys for r in c.raises)
-    }
+    keys = {identity(item) for item in items}
+    baselines = {c.baseline for c in comparisons if c.baseline and any(identity(r) in keys for r in c.raises)}
     return (
         f"Dependency minimums raised since {', '.join(sorted(baselines, key=version_key))} that {where} does not name."
         " Add:%0A" + "%0A".join(suggested_lines(items, every))
@@ -267,9 +326,7 @@ def report(comparisons: list[Comparison], version: str, changelog: str, release:
     # its published notes, so the notice asks for a line under [Unreleased], and that line answers it.
     # An error names the raise as the unpublished packages have it, with their own old minimum.
     pending = [comparison for comparison in comparisons if not comparison.published]
-    pending_raises = {
-        (item.dependency, item.new): item for item in merge([raised for c in pending for raised in c.raises])
-    }
+    pending_raises = {identity(item): item for item in merge([raised for c in pending for raised in c.raises])}
     enforced = release or section is not None
     errors: list[Raise] = []
     notices: list[Raise] = []
@@ -277,8 +334,8 @@ def report(comparisons: list[Comparison], version: str, changelog: str, release:
         item = found_item
         if section is not None and mentioned(section, item):
             state = "named in the CHANGELOG"
-        elif enforced and (item.dependency, item.new) in pending_raises:
-            item = pending_raises[(item.dependency, item.new)]
+        elif enforced and identity(item) in pending_raises:
+            item = pending_raises[identity(item)]
             state = "missing from the CHANGELOG"
             errors.append(item)
         elif mentioned(unreleased, item):
@@ -296,32 +353,49 @@ def report(comparisons: list[Comparison], version: str, changelog: str, release:
     return not errors
 
 
-def main(argv: list[str], env: dict[str, str], fetch=http_fetch, fetch_text: FetchText = http_text) -> int:
+def escape(text: str) -> str:
+    """Escapes text for the message of a workflow command, as the Actions toolkit does."""
+    return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def main(argv: list[str], env: dict[str, str], fetch: Fetch = http_fetch, fetch_text: FetchText = http_text) -> int:
+    """Runs the gate; returns the exit code."""
     if len(argv) != 3:
         print("usage: dependency_minimums.py <artifacts-dir> <CHANGELOG.md>")
         return 1
     _, artifacts, changelog_path = argv
     release_text = env.get("RELEASE", "false")
     if release_text not in ("true", "false"):
-        print(f"::error::RELEASE must be 'true' or 'false', got {release_text!r}")
+        print(f"::error::RELEASE must be 'true' or 'false', got {escape(repr(release_text))}")
         return 1
     release = release_text == "true"
     package = env.get("PACKAGE", "").strip()
     flat_container = env.get("FLAT_CONTAINER", "").strip() or DEFAULT_FLAT_CONTAINER
     paths = sorted(glob.glob(os.path.join(artifacts, "*.nupkg")))
     if not package or not paths:
-        print(f"::error::PACKAGE is required and {artifacts} must hold the packed .nupkg files")
+        print(f"::error::PACKAGE is required and {escape(artifacts)} must hold the packed .nupkg files")
         return 1
-    with open(changelog_path, encoding="utf-8") as handle:
-        changelog = handle.read()
-    packed = [read_packed(path) for path in paths]
+    try:
+        with open(changelog_path, encoding="utf-8") as handle:
+            changelog = handle.read()
+        packed = [read_packed(path) for path in paths]
+        # A broken archive can also fail in zlib or end early; an encrypted one raises RuntimeError.
+        versions = {version_key(nuspec.version): normalize(nuspec.version) for nuspec in packed}
+    except (OSError, ValueError, zipfile.BadZipFile, ET.ParseError, zlib.error, EOFError, RuntimeError) as error:
+        print(f"::error::Could not read the CHANGELOG or a packed package: {escape(str(error))}")
+        return 1
+    if len(versions) > 1:
+        listed = ", ".join(sorted(versions.values(), key=version_key))
+        print(f"::error::The packed packages differ in version ({escape(listed)}); they release in lockstep")
+        return 1
     try:
         comparisons = [compare(nuspec, {package}, fetch, fetch_text, flat_container) for nuspec in packed]
     except (OSError, ValueError, ET.ParseError, http.client.HTTPException) as error:
         level = "error" if release else "warning"
-        print(f"::{level}::Could not compare the dependency minimums: {error}")
+        print(f"::{level}::Could not compare the dependency minimums: {escape(str(error))}")
         return 1 if release else 0
-    return 0 if report(comparisons, packed[0].version, changelog, release) else 1
+    version = packed[0].version.split("+", 1)[0]
+    return 0 if report(comparisons, version, changelog, release) else 1
 
 
 if __name__ == "__main__":
