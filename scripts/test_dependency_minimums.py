@@ -33,8 +33,8 @@ def nuspec(package_id: str, version: str, groups: dict[str, dict[str, str]]) -> 
     )
 
 
-def adapter(version: str, tunit: str, core_version: str | None = None) -> str:
-    deps = {"LogAssertions": f"[{core_version or version}, )", "TUnit.Assertions": f"[{tunit}, )", "TUnit.Core": f"[{tunit}, )"}
+def adapter(version: str, tunit: str) -> str:
+    deps = {"LogAssertions": f"[{version}, )", "TUnit.Assertions": f"[{tunit}, )", "TUnit.Core": f"[{tunit}, )"}
     return nuspec("LogAssertions.TUnit", version, {"net10.0": deps, "net11.0": deps})
 
 
@@ -51,12 +51,15 @@ class FakeNuGet:
     def __init__(self, versions: dict[str, list[str]], nuspecs: dict[tuple[str, str], str]):
         self.versions = versions
         self.nuspecs = nuspecs
+        self.urls: list[str] = []
 
     def fetch(self, url: str) -> dict:
+        self.urls.append(url)
         package = url.rstrip("/").split("/")[-2]
         return {"versions": self.versions.get(package, [])}
 
     def fetch_text(self, url: str) -> str:
+        self.urls.append(url)
         *_, package, version, _ = url.split("/")
         return self.nuspecs[(package, version)]
 
@@ -125,7 +128,7 @@ class NuspecTests(unittest.TestCase):
         xml = xml.replace("</group>", '<frameworkReference name="X" /></group>')
         parsed = gate.parse_nuspec(xml)
         self.assertEqual((parsed.id, parsed.version), ("Core", "1.0.0"))
-        self.assertEqual(parsed.minimums, {("", "A"): "1.0.0", ("net10.0", "B"): "2.0.0"})
+        self.assertEqual(parsed.minimums, {("", "A"): "1.0.0", ("net10.0", "B"): "2.0.0", ("net10.0", "C"): None})
 
     def test_parse_without_namespace_or_dependencies(self):
         parsed = gate.parse_nuspec("<package><metadata><id>X</id><version>1.0.0</version></metadata></package>")
@@ -162,6 +165,41 @@ class RaiseTests(unittest.TestCase):
         baseline = gate.parse_nuspec(nuspec("X", "1.0.0", {"net10.0": {"A": "1.5.0", "B": "2.0.0", "Own": "1.0.0"}}))
         self.assertEqual(gate.raises(packed, baseline, {"Own"}), [])
 
+    def test_ids_and_frameworks_match_without_regard_to_case(self):
+        packed = gate.parse_nuspec(nuspec("X", "2.0.0", {"net10.0": {"TUnit.Core": "1.90.2", "LogAssertions": "2.0.0"}}))
+        baseline = gate.parse_nuspec(nuspec("X", "1.0.0", {"NET10.0": {"tunit.core": "1.85.0", "logassertions": "1.0.0"}}))
+        self.assertEqual(gate.raises(packed, baseline, {"LOGASSERTIONS"}), [gate.Raise("TUnit.Core", "1.85.0", "1.90.2", ("net10.0",))])
+
+    def test_a_minimum_where_there_was_none_is_a_raise(self):
+        packed = gate.parse_nuspec(nuspec("X", "2.0.0", {"net10.0": {"A": "[1.5.0, 2.0]", "B": "1.0.0", "D": "(, 3.0]"}}))
+        baseline = gate.parse_nuspec(nuspec("X", "1.0.0", {"net10.0": {"A": "(, 2.0]", "B": "", "D": "1.0.0"}}))
+        self.assertEqual(
+            gate.raises(packed, baseline, set()),
+            [gate.Raise("A", None, "1.5.0", ("net10.0",)), gate.Raise("B", None, "1.0.0", ("net10.0",))],
+        )
+
+    def test_merge_keeps_no_minimum_as_the_lowest(self):
+        none_before = gate.Raise("A", None, "2.0.0", ("net11.0",))
+        versioned = gate.Raise("A", "1.0.0", "2.0.0", ("net10.0",))
+        expected = [gate.Raise("A", None, "2.0.0", ("net10.0", "net11.0"))]
+        self.assertEqual(gate.merge([versioned, none_before]), expected)
+        self.assertEqual(gate.merge([none_before, versioned]), expected)
+
+    def test_suggested_lines_for_a_minimum_where_there_was_none(self):
+        items = [
+            gate.Raise("A", None, "1.5.0", ()),
+            gate.Raise("B", None, "2.0.0", ("net10.0",)),
+            gate.Raise("B", "2.0.0", "2.1.0", ("net11.0",)),
+        ]
+        self.assertEqual(
+            gate.suggested_lines(items),
+            [
+                "- **`A`** minimum version set to 1.5.0 (no minimum before).",
+                "- **`B`** minimum version set to 2.0.0 on `net10.0` (no minimum before).",
+                "- **`B`** minimum version raised from 2.0.0 to 2.1.0 on `net11.0`.",
+            ],
+        )
+
     def test_suggested_lines(self):
         items = [
             gate.Raise("TUnit.Assertions", "1.85.0", "1.90.2", ("net10.0", "net11.0")),
@@ -184,6 +222,8 @@ class RaiseTests(unittest.TestCase):
         item = gate.Raise("TUnit.Core", "1.85.0", "1.90.2", ())
         self.assertTrue(gate.mentioned(TUNIT_LINE, item))
         self.assertTrue(gate.mentioned("- `TUnit.Core` now needs 1.90.2, see above", item))
+        self.assertTrue(gate.mentioned("- `tunit.core` raised to 1.90.2.", item))
+        self.assertTrue(gate.mentioned("- `TUnit.Core` raised to 2.0.0-RC.1.", gate.Raise("TUnit.Core", None, "2.0.0-rc.1", ())))
         for section in ("- `TUnit.Core` raised to 1.90.20.", "- `TUnit.Core` raised to 1.90.2-rc.1.",
                         "- `TUnit.Core` raised to 11.90.2.", "- `TUnit.Core` raised.\n- Needs 1.90.2.",
                         "- TUnit.Core raised to 1.90.2."):
@@ -218,6 +258,16 @@ class ReportTests(unittest.TestCase):
                       f"Add:%0A{TUNIT_LINE}", out)
         self.assertIn("TUnit.Core: minimum raised from 1.85.0 to 1.90.2 (net10.0; missing from the CHANGELOG)", out)
 
+    def test_release_pull_request_with_an_empty_section_fails(self):
+        passed, out = self.run_report([self.adapter_comparison()], "## [0.9.0] - 2026-12-07\n\n## [0.8.0] - 2026-11-01\n\n- Old.\n")
+        self.assertFalse(passed)
+        self.assertIn("::error::Dependency minimums raised since 0.8.0 that the CHANGELOG section of 0.9.0", out)
+
+    def test_a_prerelease_heading_is_not_the_section_of_the_release(self):
+        passed, out = self.run_report([self.adapter_comparison()], "## [0.9.0-rc.1] - 2026-12-01\n\n- Other.\n")
+        self.assertTrue(passed)
+        self.assertIn("::notice::", out)
+
     def test_release_pull_request_with_the_line_passes(self):
         passed, out = self.run_report([self.adapter_comparison()], f"## [0.9.0] - 2026-12-07\n\n### Changed\n\n{TUNIT_LINE}\n")
         self.assertTrue(passed)
@@ -227,7 +277,7 @@ class ReportTests(unittest.TestCase):
     def test_other_pull_request_gets_a_notice(self):
         passed, out = self.run_report([self.adapter_comparison()], "## [Unreleased]\n")
         self.assertTrue(passed)
-        self.assertIn("::notice::Dependency minimums raised since 0.8.0 that the CHANGELOG section of the next release", out)
+        self.assertIn("::notice::Dependency minimums raised since 0.8.0 that the [Unreleased] section of the CHANGELOG", out)
 
     def test_after_a_release_a_section_does_not_enforce(self):
         passed, out = self.run_report([self.adapter_comparison(published=True)], "## [0.9.0] - 2026-12-07\n\n- Other.\n")
@@ -244,7 +294,7 @@ class ReportTests(unittest.TestCase):
     def test_release_dry_run_of_a_published_version_gets_a_notice(self):
         passed, out = self.run_report([self.adapter_comparison(published=True)], "## [0.9.0] - 2026-12-07\n", release=True)
         self.assertTrue(passed)
-        self.assertIn("::notice::Dependency minimums raised since 0.8.0 that the CHANGELOG section of the next release", out)
+        self.assertIn("::notice::Dependency minimums raised since 0.8.0 that the [Unreleased] section of the CHANGELOG", out)
 
     def test_core_and_adapter_raises_merge_to_the_lowest_old_minimum(self):
         core = gate.Comparison("X", "0.8.0", False, (gate.Raise("A", "1.5.0", "2.0.0", ("net10.0",)),))
@@ -254,6 +304,55 @@ class ReportTests(unittest.TestCase):
         self.assertTrue(passed)
         self.assertIn("A: minimum raised from 1.0.0 to 2.0.0 (net10.0, net11.0; missing from the CHANGELOG)", out)
         self.assertEqual(out.count("- **`A`** minimum version raised"), 1)
+
+    def test_a_line_under_unreleased_answers_the_notice(self):
+        changelog = f"## [Unreleased]\n\n{TUNIT_LINE}\n\n## [0.9.0] - 2026-12-07\n\n- Other.\n"
+        passed, out = self.run_report([self.adapter_comparison(published=True)], changelog)
+        self.assertTrue(passed)
+        self.assertIn("TUnit.Core: minimum raised from 1.85.0 to 1.90.2 (net10.0; named under [Unreleased])", out)
+        self.assertNotIn("::", out)
+
+    def test_a_line_under_unreleased_does_not_answer_an_enforced_raise(self):
+        changelog = f"## [Unreleased]\n\n{TUNIT_LINE}\n\n## [0.9.0] - 2026-12-07\n\n- Other.\n"
+        passed, out = self.run_report([self.adapter_comparison()], changelog)
+        self.assertFalse(passed)
+        self.assertIn("::error::", out)
+
+    def test_a_raise_named_for_one_framework_keeps_the_framework_in_the_other_line(self):
+        raised = (gate.Raise("M.E.Testing", "10.11.0", "10.11.1", ("net10.0",)),
+                  gate.Raise("M.E.Testing", "11.0.0", "11.0.1", ("net11.0",)))
+        changelog = "## [0.9.0] - 2026-12-07\n\n- **`M.E.Testing`** minimum version raised from 10.11.0 to 10.11.1 on `net10.0`.\n"
+        passed, out = self.run_report([gate.Comparison("X", "0.8.0", False, raised)], changelog)
+        self.assertFalse(passed)
+        self.assertIn("Add:%0A- **`M.E.Testing`** minimum version raised from 11.0.0 to 11.0.1 on `net11.0`.", out)
+
+    def test_changelog_section(self):
+        self.assertEqual(gate.changelog_section("## [0.9.0] - 2026-12-07\n\n- A.\n", "0.9.0"), "## [0.9.0] - 2026-12-07\n\n- A.\n")
+        self.assertEqual(gate.changelog_section("## [0.9.0] - 2026-12-07\n[0.9.0]: https://example.test/0.9.0\n", "0.9.0"), "")
+        self.assertIsNone(gate.changelog_section("## [0.9.0-rc.1] - 2026-12-01\n\n- A.\n", "0.9.0"))
+
+    def test_partly_published_release_enforces_only_the_unpublished_package(self):
+        testing = (gate.Raise("M.E.Testing", "10.11.0", "10.11.1", ("net10.0",)),)
+        core = gate.Comparison("LogAssertions", "0.9.0", True, testing)
+        changelog = f"## [0.9.0] - 2026-12-07\n\n{TUNIT_LINE}\n"
+        passed, out = self.run_report([core, self.adapter_comparison()], changelog, release=True)
+        self.assertTrue(passed)
+        self.assertNotIn("::error::", out)
+        self.assertIn("::notice::Dependency minimums raised since 0.9.0 that the [Unreleased] section of the CHANGELOG", out)
+
+    def test_a_raise_in_a_published_and_an_unpublished_package_is_enforced(self):
+        core = gate.Comparison("LogAssertions", "0.9.0", True, self.TUNIT)
+        passed, out = self.run_report([core, self.adapter_comparison()], "## [0.9.0] - 2026-12-07\n\n- Other.\n", release=True)
+        self.assertFalse(passed)
+        self.assertIn("::error::Dependency minimums raised since 0.8.0 that the CHANGELOG section of 0.9.0", out)
+        self.assertNotIn("::notice::", out)
+
+    def test_a_minimum_where_there_was_none_is_reported(self):
+        raised = (gate.Raise("A", None, "1.5.0", ("net10.0",)),)
+        passed, out = self.run_report([gate.Comparison("X", "0.8.0", False, raised)], "## [0.9.0] - 2026-12-07\n\n- Other.\n")
+        self.assertFalse(passed)
+        self.assertIn("A: minimum set to 1.5.0, none before (net10.0; missing from the CHANGELOG)", out)
+        self.assertIn("- **`A`** minimum version set to 1.5.0 (no minimum before).", out)
 
 
 class MainTests(unittest.TestCase):
@@ -311,6 +410,13 @@ class MainTests(unittest.TestCase):
         self.write_changelog(f"## [0.9.0] - 2026-12-07\n\n### Changed\n\n{TUNIT_LINE}\n")
         code, _ = self.run_main({"PACKAGE": "LogAssertions", "RELEASE": "true", "FLAT_CONTAINER": "https://mirror.test/flat"})
         self.assertEqual(code, 0)
+        self.assertTrue(self.nuget.urls)
+        self.assertTrue(all(url.startswith("https://mirror.test/flat/") for url in self.nuget.urls), self.nuget.urls)
+
+    def test_nuget_org_is_the_default_flat_container(self):
+        self.run_main({"PACKAGE": "LogAssertions"})
+        self.assertTrue(self.nuget.urls)
+        self.assertTrue(all(url.startswith(gate.DEFAULT_FLAT_CONTAINER) for url in self.nuget.urls), self.nuget.urls)
 
     def test_first_release_has_nothing_to_compare(self):
         self.nuget.versions = {}
@@ -324,7 +430,7 @@ class MainTests(unittest.TestCase):
 
         code, out = self.run_main({"PACKAGE": "LogAssertions"}, fetch=broken)
         self.assertEqual(code, 0)
-        self.assertIn("::warning::Could not compare the dependency minimums with nuget.org: no route to host", out)
+        self.assertIn("::warning::Could not compare the dependency minimums: no route to host", out)
         code, out = self.run_main({"PACKAGE": "LogAssertions", "RELEASE": "true"}, fetch=broken)
         self.assertEqual(code, 1)
         self.assertIn("::error::Could not compare", out)
@@ -335,7 +441,22 @@ class MainTests(unittest.TestCase):
 
         code, out = self.run_main({"PACKAGE": "LogAssertions"}, fetch=truncated)
         self.assertEqual(code, 0)
-        self.assertIn("::warning::Could not compare the dependency minimums with nuget.org: IncompleteRead", out)
+        self.assertIn("::warning::Could not compare the dependency minimums: IncompleteRead", out)
+
+    def test_a_broken_nuspec_or_json_is_handled_like_a_network_error(self):
+        def bad_json(url):
+            raise json.JSONDecodeError("Expecting value", "", 0)
+
+        def bad_xml(url):
+            return "<package"
+
+        for fetch, fetch_text, text in ((bad_json, self.nuget.fetch_text, "Expecting value"), (self.nuget.fetch, bad_xml, "unclosed token")):
+            with self.subTest(text=text):
+                out = io.StringIO()
+                with redirect_stdout(out):
+                    code = gate.main(["x", self.artifacts, self.changelog], {"PACKAGE": "LogAssertions"}, fetch, fetch_text)
+                self.assertEqual(code, 0)
+                self.assertIn(f"::warning::Could not compare the dependency minimums: {text}", out.getvalue())
 
     def test_runs_as_a_script(self):
         script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dependency_minimums.py")
