@@ -10,10 +10,10 @@ Only a target framework the published version also has is compared. A dependency
 is new, not raised; one it had without a lower bound had no minimum, so a lower bound added later is a raise. The check
 is enforced (exit code 1 when a line is missing) for a raise in a package that is not on nuget.org yet, on a release
 build and on any build whose CHANGELOG.md has a heading for the version, also one with nothing under it: a release pull
-request. Anywhere else, such as a dependency update after a release or a package of a partly published release that is
-already on nuget.org, a raised minimum is a notice that names the line the next release needs, so the update still
-merges; the line under [Unreleased] answers the notice. The adapter's dependency on its own core package (same
-version, lockstep) is not checked.
+request; on other builds it is a notice. A package version that is already on nuget.org, after its release or as one
+package of a partly published release, is compared with itself as published, so a dependency update since then is a
+notice. A notice names the line the next release needs, so the update still merges, and that line under [Unreleased]
+answers it. The adapter's dependency on its own core package (same version, lockstep) is not checked.
 
 Environment:
   PACKAGE         package name without the .TUnit suffix, for example LogAssertions
@@ -213,7 +213,7 @@ def suggested_lines(items: list[Raise], every: list[Raise] | None = None) -> lis
 
 def mentioned(section: str, item: Raise) -> bool:
     """A line of the section names the dependency in code formatting and gives its new minimum (any case)."""
-    version = re.compile(rf"(?<![\w.]){re.escape(item.new)}(?![\w-]|\.\d)", re.IGNORECASE)
+    version = re.compile(rf"(?<![\w.]){re.escape(item.new)}(?![\w-]|\.[\w-])", re.IGNORECASE)
     name = f"`{item.dependency}`".lower()
     return any(name in line.lower() and version.search(line) for line in section.splitlines())
 

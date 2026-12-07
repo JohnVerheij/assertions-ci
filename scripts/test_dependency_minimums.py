@@ -230,6 +230,15 @@ class RaiseTests(unittest.TestCase):
             with self.subTest(section=section):
                 self.assertFalse(gate.mentioned(section, item))
 
+    def test_mentioned_prerelease(self):
+        item = gate.Raise("A", "1.0.0", "2.0.0-rc", ())
+        for section in ("- `A` raised to 2.0.0-rc.", "- `A` raised to 2.0.0-rc, see above", "- `A` (2.0.0-rc)"):
+            with self.subTest(section=section):
+                self.assertTrue(gate.mentioned(section, item))
+        for section in ("- `A` raised to 2.0.0-rc.preview.", "- `A` raised to 2.0.0-rc.1.", "- `A` raised to 2.0.0-rc-2."):
+            with self.subTest(section=section):
+                self.assertFalse(gate.mentioned(section, item))
+
 
 class ReportTests(unittest.TestCase):
     TUNIT = (gate.Raise("TUnit.Assertions", "1.85.0", "1.90.2", ("net10.0",)),
