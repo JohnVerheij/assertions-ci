@@ -347,6 +347,16 @@ class ReportTests(unittest.TestCase):
         self.assertIn("::error::Dependency minimums raised since 0.8.0 that the CHANGELOG section of 0.9.0", out)
         self.assertNotIn("::notice::", out)
 
+    def test_an_error_takes_the_old_minimum_of_the_unpublished_package(self):
+        core = gate.Comparison("LogAssertions", "0.9.0", True, (gate.Raise("TUnit.Core", "1.80.0", "1.90.2", ("net10.0",)),))
+        adapter_raises = (gate.Raise("TUnit.Core", "1.85.0", "1.90.2", ("net10.0",)),)
+        unpublished = gate.Comparison("LogAssertions.TUnit", "0.8.0", False, adapter_raises)
+        passed, out = self.run_report([core, unpublished], "## [0.9.0] - 2026-12-07\n\n- Other.\n", release=True)
+        self.assertFalse(passed)
+        self.assertIn("TUnit.Core: minimum raised from 1.85.0 to 1.90.2 (net10.0; missing from the CHANGELOG)", out)
+        self.assertIn("Add:%0A- **`TUnit.Core`** minimum version raised from 1.85.0 to 1.90.2.", out)
+        self.assertNotIn("1.80.0", out)
+
     def test_a_minimum_where_there_was_none_is_reported(self):
         raised = (gate.Raise("A", None, "1.5.0", ("net10.0",)),)
         passed, out = self.run_report([gate.Comparison("X", "0.8.0", False, raised)], "## [0.9.0] - 2026-12-07\n\n- Other.\n")

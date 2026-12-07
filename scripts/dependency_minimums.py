@@ -265,15 +265,20 @@ def report(comparisons: list[Comparison], version: str, changelog: str, release:
     # Only a raise in a package that is not on nuget.org yet is enforced, by the section of the version. A package
     # already there, such as the version itself after its release or one package of a partly published release, keeps
     # its published notes, so the notice asks for a line under [Unreleased], and that line answers it.
+    # An error names the raise as the unpublished packages have it, with their own old minimum.
     pending = [comparison for comparison in comparisons if not comparison.published]
-    pending_keys = {(item.dependency, item.new) for comparison in pending for item in comparison.raises}
+    pending_raises = {
+        (item.dependency, item.new): item for item in merge([raised for c in pending for raised in c.raises])
+    }
     enforced = release or section is not None
     errors: list[Raise] = []
     notices: list[Raise] = []
-    for item in found:
+    for found_item in found:
+        item = found_item
         if section is not None and mentioned(section, item):
             state = "named in the CHANGELOG"
-        elif enforced and (item.dependency, item.new) in pending_keys:
+        elif enforced and (item.dependency, item.new) in pending_raises:
+            item = pending_raises[(item.dependency, item.new)]
             state = "missing from the CHANGELOG"
             errors.append(item)
         elif mentioned(unreleased, item):
