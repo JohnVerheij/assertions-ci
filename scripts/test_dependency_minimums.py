@@ -1,0 +1,349 @@
+"""Unit tests for dependency_minimums.py. Run with: python -m unittest discover -s scripts -v"""
+
+from __future__ import annotations
+
+import http.client
+import io
+import json
+import os
+import runpy
+import sys
+import tempfile
+import unittest
+import urllib.error
+import zipfile
+from contextlib import redirect_stdout
+from unittest import mock
+
+import dependency_minimums as gate
+
+NS = "http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd"
+TUNIT_LINE = "- **`TUnit.Assertions`** and **`TUnit.Core`** minimum versions raised from 1.85.0 to 1.90.2."
+
+
+def nuspec(package_id: str, version: str, groups: dict[str, dict[str, str]]) -> str:
+    """A .nuspec with one dependency group per target framework ('' for dependencies outside a group)."""
+    parts = []
+    for framework, dependencies in groups.items():
+        entries = "".join(f'<dependency id="{dep}" version="{rng}" exclude="Build" />' for dep, rng in dependencies.items())
+        parts.append(entries if framework == "" else f'<group targetFramework="{framework}">{entries}</group>')
+    return (
+        f'<?xml version="1.0" encoding="utf-8"?><package xmlns="{NS}"><metadata><id>{package_id}</id>'
+        f"<version>{version}</version><dependencies>{''.join(parts)}</dependencies></metadata></package>"
+    )
+
+
+def adapter(version: str, tunit: str, core_version: str | None = None) -> str:
+    deps = {"LogAssertions": f"[{core_version or version}, )", "TUnit.Assertions": f"[{tunit}, )", "TUnit.Core": f"[{tunit}, )"}
+    return nuspec("LogAssertions.TUnit", version, {"net10.0": deps, "net11.0": deps})
+
+
+def write_nupkg(folder: str, file_name: str, nuspec_xml: str | None) -> None:
+    with zipfile.ZipFile(os.path.join(folder, file_name), "w") as archive:
+        if nuspec_xml is not None:
+            archive.writestr(file_name.rsplit(".", 2)[0] + ".nuspec", nuspec_xml)
+        archive.writestr("lib/net10.0/X.dll", b"")
+
+
+class FakeNuGet:
+    """The flat container of a fake nuget.org: published versions and nuspecs per lower-case ID."""
+
+    def __init__(self, versions: dict[str, list[str]], nuspecs: dict[tuple[str, str], str]):
+        self.versions = versions
+        self.nuspecs = nuspecs
+
+    def fetch(self, url: str) -> dict:
+        package = url.rstrip("/").split("/")[-2]
+        return {"versions": self.versions.get(package, [])}
+
+    def fetch_text(self, url: str) -> str:
+        *_, package, version, _ = url.split("/")
+        return self.nuspecs[(package, version)]
+
+
+def respond(body: bytes) -> mock.MagicMock:
+    response = mock.MagicMock()
+    response.__enter__.return_value = io.BytesIO(body)
+    return response
+
+
+class HttpTests(unittest.TestCase):
+    def test_fetch_reads_json(self):
+        with mock.patch("urllib.request.urlopen", return_value=respond(json.dumps({"versions": ["1.0.0"]}).encode())) as urlopen:
+            self.assertEqual(gate.http_fetch("https://example.test/x/index.json"), {"versions": ["1.0.0"]})
+        self.assertEqual(urlopen.call_args.args[0].get_header("User-agent"), "assertions-ci")
+
+    def test_fetch_not_found_is_an_empty_version_list(self):
+        error = urllib.error.HTTPError("https://example.test", 404, "Not Found", {}, None)
+        with mock.patch("urllib.request.urlopen", side_effect=error):
+            self.assertEqual(gate.http_fetch("https://example.test"), {"versions": []})
+
+    def test_fetch_other_http_errors_propagate(self):
+        error = urllib.error.HTTPError("https://example.test", 503, "Unavailable", {}, None)
+        with mock.patch("urllib.request.urlopen", side_effect=error), self.assertRaises(urllib.error.HTTPError):
+            gate.http_fetch("https://example.test")
+
+    def test_text_decodes_utf8_with_bom(self):
+        with mock.patch("urllib.request.urlopen", return_value=respond((chr(0xFEFF) + "<package />").encode("utf-8"))):
+            self.assertEqual(gate.http_text("https://example.test/x.nuspec"), "<package />")
+
+    def test_listed_versions_normalizes(self):
+        calls = []
+
+        def fetch(url):
+            calls.append(url)
+            return {"versions": ["0.8.0", "0.9.0-RC.1+build"]}
+
+        self.assertEqual(gate.listed_versions(fetch, "https://flat.test/", "LogAssertions"), ["0.8.0", "0.9.0-rc.1"])
+        self.assertEqual(calls, ["https://flat.test/logassertions/index.json"])
+        self.assertEqual(gate.listed_versions(lambda url: {}, "https://flat.test", "X"), [])
+
+
+class VersionTests(unittest.TestCase):
+    def test_version_order(self):
+        ordered = ["1.0.0-alpha", "1.0.0-alpha.2", "1.0.0-alpha.10", "1.0.0-alpha.beta", "1.0.0-rc.1", "1.0.0", "1.0.0.1",
+                   "1.0.1", "1.90.2", "1.90.10", "10.0.0"]
+        self.assertEqual(sorted(reversed(ordered), key=gate.version_key), ordered)
+
+    def test_minimum_of_a_range(self):
+        cases = {"1.2.0": "1.2.0", "[1.2.0, )": "1.2.0", "(1.2.0, 2.0)": "1.2.0", "[1.2.0]": "1.2.0", "(, 2.0]": None, "": None}
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(gate.minimum(text), expected)
+
+    def test_baseline_version(self):
+        published = ["0.1.0", "0.7.0", "0.8.0", "0.10.0"]
+        self.assertEqual(gate.baseline_version(published, "0.9.0"), "0.8.0")
+        self.assertEqual(gate.baseline_version(published, "0.8.0"), "0.8.0")
+        self.assertIsNone(gate.baseline_version(published, "0.0.1"))
+        self.assertIsNone(gate.baseline_version([], "1.0.0"))
+
+
+class NuspecTests(unittest.TestCase):
+    def test_parse_groups_and_ungrouped_dependencies(self):
+        xml = nuspec("Core", "1.0.0", {"": {"A": "1.0.0"}, "net10.0": {"B": "[2.0.0, )", "C": "(, 3.0]"}})
+        xml = xml.replace("</group>", '<frameworkReference name="X" /></group>')
+        parsed = gate.parse_nuspec(xml)
+        self.assertEqual((parsed.id, parsed.version), ("Core", "1.0.0"))
+        self.assertEqual(parsed.minimums, {("", "A"): "1.0.0", ("net10.0", "B"): "2.0.0"})
+
+    def test_parse_without_namespace_or_dependencies(self):
+        parsed = gate.parse_nuspec("<package><metadata><id>X</id><version>1.0.0</version></metadata></package>")
+        self.assertEqual(parsed.minimums, {})
+
+    def test_parse_rejects_a_nuspec_without_id(self):
+        for xml in ("<package />", "<package><metadata><version>1.0.0</version></metadata></package>"):
+            with self.subTest(xml=xml), self.assertRaises(ValueError):
+                gate.parse_nuspec(xml)
+
+    def test_read_packed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            write_nupkg(folder, "Core.1.0.0.nupkg", nuspec("Core", "1.0.0", {}))
+            write_nupkg(folder, "Broken.1.0.0.nupkg", None)
+            self.assertEqual(gate.read_packed(os.path.join(folder, "Core.1.0.0.nupkg")).id, "Core")
+            with self.assertRaisesRegex(ValueError, "expected one .nuspec at the root, found 0"):
+                gate.read_packed(os.path.join(folder, "Broken.1.0.0.nupkg"))
+
+
+class RaiseTests(unittest.TestCase):
+    def test_raises_across_frameworks(self):
+        packed = gate.parse_nuspec(adapter("0.9.0", "1.90.2"))
+        baseline = gate.parse_nuspec(adapter("0.8.0", "1.85.0"))
+        found = gate.raises(packed, baseline, {"LogAssertions"})
+        self.assertEqual(
+            found,
+            [gate.Raise("TUnit.Assertions", "1.85.0", "1.90.2", ("net10.0", "net11.0")),
+             gate.Raise("TUnit.Core", "1.85.0", "1.90.2", ("net10.0", "net11.0"))],
+        )
+
+    def test_ignores_lowered_unchanged_new_and_skipped_dependencies(self):
+        packed = gate.parse_nuspec(nuspec("X", "2.0.0", {"net10.0": {"A": "1.0.0", "B": "2.0.0", "Own": "2.0.0"},
+                                                          "net11.0": {"C": "9.0.0"}}))
+        baseline = gate.parse_nuspec(nuspec("X", "1.0.0", {"net10.0": {"A": "1.5.0", "B": "2.0.0", "Own": "1.0.0"}}))
+        self.assertEqual(gate.raises(packed, baseline, {"Own"}), [])
+
+    def test_suggested_lines(self):
+        items = [
+            gate.Raise("TUnit.Assertions", "1.85.0", "1.90.2", ("net10.0", "net11.0")),
+            gate.Raise("TUnit.Core", "1.85.0", "1.90.2", ("net10.0", "net11.0")),
+            gate.Raise("Grpc.Core.Api", "2.80.0", "2.85.0", ("net10.0",)),
+            gate.Raise("M.E.Testing", "10.11.0", "10.11.1", ("net10.0",)),
+            gate.Raise("M.E.Testing", "11.0.0", "11.0.1", ("net11.0",)),
+        ]
+        self.assertEqual(
+            gate.suggested_lines(items),
+            [
+                TUNIT_LINE,
+                "- **`Grpc.Core.Api`** minimum version raised from 2.80.0 to 2.85.0.",
+                "- **`M.E.Testing`** minimum version raised from 10.11.0 to 10.11.1 on `net10.0`.",
+                "- **`M.E.Testing`** minimum version raised from 11.0.0 to 11.0.1 on `net11.0`.",
+            ],
+        )
+
+    def test_mentioned(self):
+        item = gate.Raise("TUnit.Core", "1.85.0", "1.90.2", ())
+        self.assertTrue(gate.mentioned(TUNIT_LINE, item))
+        self.assertTrue(gate.mentioned("- `TUnit.Core` now needs 1.90.2, see above", item))
+        for section in ("- `TUnit.Core` raised to 1.90.20.", "- `TUnit.Core` raised to 1.90.2-rc.1.",
+                        "- `TUnit.Core` raised to 11.90.2.", "- `TUnit.Core` raised.\n- Needs 1.90.2.",
+                        "- TUnit.Core raised to 1.90.2."):
+            with self.subTest(section=section):
+                self.assertFalse(gate.mentioned(section, item))
+
+
+class ReportTests(unittest.TestCase):
+    TUNIT = (gate.Raise("TUnit.Assertions", "1.85.0", "1.90.2", ("net10.0",)),
+             gate.Raise("TUnit.Core", "1.85.0", "1.90.2", ("net10.0",)))
+
+    def run_report(self, comparisons, changelog, release=False):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            passed = gate.report(comparisons, "0.9.0", changelog, release)
+        return passed, out.getvalue()
+
+    def adapter_comparison(self, published=False):
+        return gate.Comparison("LogAssertions.TUnit", "0.8.0", published, self.TUNIT)
+
+    def test_nothing_to_compare(self):
+        comparisons = [gate.Comparison("LogAssertions", None, False, ()), gate.Comparison("LogAssertions.TUnit", "0.8.0", False, ())]
+        passed, out = self.run_report(comparisons, "")
+        self.assertTrue(passed)
+        self.assertIn("LogAssertions 0.9.0: no earlier version on nuget.org", out)
+        self.assertIn("LogAssertions.TUnit 0.9.0: no dependency minimum raised since 0.8.0", out)
+
+    def test_release_pull_request_without_the_line_fails(self):
+        passed, out = self.run_report([self.adapter_comparison()], "## [0.9.0] - 2026-12-07\n\n- Other.\n")
+        self.assertFalse(passed)
+        self.assertIn("::error::Dependency minimums raised since 0.8.0 that the CHANGELOG section of 0.9.0 does not name. "
+                      f"Add:%0A{TUNIT_LINE}", out)
+        self.assertIn("TUnit.Core: minimum raised from 1.85.0 to 1.90.2 (net10.0; missing from the CHANGELOG)", out)
+
+    def test_release_pull_request_with_the_line_passes(self):
+        passed, out = self.run_report([self.adapter_comparison()], f"## [0.9.0] - 2026-12-07\n\n### Changed\n\n{TUNIT_LINE}\n")
+        self.assertTrue(passed)
+        self.assertIn("(net10.0; named in the CHANGELOG)", out)
+        self.assertNotIn("::", out)
+
+    def test_other_pull_request_gets_a_notice(self):
+        passed, out = self.run_report([self.adapter_comparison()], "## [Unreleased]\n")
+        self.assertTrue(passed)
+        self.assertIn("::notice::Dependency minimums raised since 0.8.0 that the CHANGELOG section of the next release", out)
+
+    def test_after_a_release_a_section_does_not_enforce(self):
+        passed, out = self.run_report([self.adapter_comparison(published=True)], "## [0.9.0] - 2026-12-07\n\n- Other.\n")
+        self.assertTrue(passed)
+        self.assertIn("::notice::", out)
+
+    def test_release_build_enforces_without_a_section(self):
+        raised = (gate.Raise("Grpc.Core.Api", "2.80.0", "2.85.0", ()),)
+        passed, out = self.run_report([gate.Comparison("GrpcAssertions", "0.8.0", False, raised)], "", release=True)
+        self.assertFalse(passed)
+        self.assertIn("(all frameworks; missing from the CHANGELOG)", out)
+        self.assertIn("- **`Grpc.Core.Api`** minimum version raised from 2.80.0 to 2.85.0.", out)
+
+    def test_release_dry_run_of_a_published_version_gets_a_notice(self):
+        passed, out = self.run_report([self.adapter_comparison(published=True)], "## [0.9.0] - 2026-12-07\n", release=True)
+        self.assertTrue(passed)
+        self.assertIn("::notice::Dependency minimums raised since 0.8.0 that the CHANGELOG section of the next release", out)
+
+    def test_core_and_adapter_raises_merge_to_the_lowest_old_minimum(self):
+        core = gate.Comparison("X", "0.8.0", False, (gate.Raise("A", "1.5.0", "2.0.0", ("net10.0",)),))
+        adapter_raises = (gate.Raise("A", "1.0.0", "2.0.0", ("net10.0", "net11.0")),)
+        other = gate.Comparison("X.Other", "0.8.0", False, (gate.Raise("A", "1.7.0", "2.0.0", ("net10.0",)),))
+        passed, out = self.run_report([core, gate.Comparison("X.TUnit", "0.8.0", False, adapter_raises), other], "")
+        self.assertTrue(passed)
+        self.assertIn("A: minimum raised from 1.0.0 to 2.0.0 (net10.0, net11.0; missing from the CHANGELOG)", out)
+        self.assertEqual(out.count("- **`A`** minimum version raised"), 1)
+
+
+class MainTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.folder))
+        self.artifacts = os.path.join(self.folder, "artifacts")
+        os.makedirs(self.artifacts)
+        write_nupkg(self.artifacts, "LogAssertions.0.9.0.nupkg", nuspec("LogAssertions", "0.9.0", {"net10.0": {"A": "1.0.0"}}))
+        write_nupkg(self.artifacts, "LogAssertions.0.9.0.snupkg", None)
+        write_nupkg(self.artifacts, "LogAssertions.TUnit.0.9.0.nupkg", adapter("0.9.0", "1.90.2"))
+        self.changelog = os.path.join(self.folder, "CHANGELOG.md")
+        self.write_changelog("## [0.9.0] - 2026-12-07\n\n- Other.\n")
+        self.nuget = FakeNuGet(
+            {"logassertions": ["0.8.0"], "logassertions.tunit": ["0.8.0"]},
+            {("logassertions", "0.8.0"): nuspec("LogAssertions", "0.8.0", {"net10.0": {"A": "1.0.0"}}),
+             ("logassertions.tunit", "0.8.0"): adapter("0.8.0", "1.85.0")},
+        )
+
+    def write_changelog(self, text: str) -> None:
+        with open(self.changelog, "w", encoding="utf-8") as handle:
+            handle.write(text)
+
+    def run_main(self, env, argv=None, fetch=None):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = gate.main(argv or ["x", self.artifacts, self.changelog], env, fetch or self.nuget.fetch, self.nuget.fetch_text)
+        return code, out.getvalue()
+
+    def test_usage(self):
+        code, out = self.run_main({}, argv=["x"])
+        self.assertEqual(code, 1)
+        self.assertIn("usage:", out)
+
+    def test_rejects_a_bad_release_flag(self):
+        code, out = self.run_main({"PACKAGE": "LogAssertions", "RELEASE": "yes"})
+        self.assertEqual(code, 1)
+        self.assertIn("RELEASE must be 'true' or 'false'", out)
+
+    def test_requires_package_and_packages(self):
+        for env, argv in (({}, None), ({"PACKAGE": "LogAssertions"}, ["x", self.folder, self.changelog])):
+            with self.subTest(env=env):
+                code, out = self.run_main(env, argv=argv)
+                self.assertEqual(code, 1)
+                self.assertIn("must hold the packed .nupkg files", out)
+
+    def test_release_pull_request_fails_without_the_line(self):
+        code, out = self.run_main({"PACKAGE": "LogAssertions"})
+        self.assertEqual(code, 1)
+        self.assertIn("LogAssertions 0.9.0: no dependency minimum raised since 0.8.0", out)
+        self.assertIn(f"Add:%0A{TUNIT_LINE}", out)
+        self.assertNotIn("`LogAssertions`", out)
+
+    def test_release_pull_request_passes_with_the_line(self):
+        self.write_changelog(f"## [0.9.0] - 2026-12-07\n\n### Changed\n\n{TUNIT_LINE}\n")
+        code, _ = self.run_main({"PACKAGE": "LogAssertions", "RELEASE": "true", "FLAT_CONTAINER": "https://mirror.test/flat"})
+        self.assertEqual(code, 0)
+
+    def test_first_release_has_nothing_to_compare(self):
+        self.nuget.versions = {}
+        code, out = self.run_main({"PACKAGE": "LogAssertions", "RELEASE": "true"})
+        self.assertEqual(code, 0)
+        self.assertIn("LogAssertions.TUnit 0.9.0: no earlier version on nuget.org, nothing to compare", out)
+
+    def test_unreadable_nuget_is_a_warning_except_on_a_release(self):
+        def broken(url):
+            raise OSError("no route to host")
+
+        code, out = self.run_main({"PACKAGE": "LogAssertions"}, fetch=broken)
+        self.assertEqual(code, 0)
+        self.assertIn("::warning::Could not compare the dependency minimums with nuget.org: no route to host", out)
+        code, out = self.run_main({"PACKAGE": "LogAssertions", "RELEASE": "true"}, fetch=broken)
+        self.assertEqual(code, 1)
+        self.assertIn("::error::Could not compare", out)
+
+    def test_a_broken_http_response_is_handled_like_a_network_error(self):
+        def truncated(url):
+            raise http.client.IncompleteRead(b"{")
+
+        code, out = self.run_main({"PACKAGE": "LogAssertions"}, fetch=truncated)
+        self.assertEqual(code, 0)
+        self.assertIn("::warning::Could not compare the dependency minimums with nuget.org: IncompleteRead", out)
+
+    def test_runs_as_a_script(self):
+        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dependency_minimums.py")
+        with mock.patch.object(sys, "argv", ["dependency_minimums.py"]), redirect_stdout(io.StringIO()):
+            with self.assertRaises(SystemExit) as raised:
+                runpy.run_path(script, run_name="__main__")
+        self.assertEqual(raised.exception.code, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

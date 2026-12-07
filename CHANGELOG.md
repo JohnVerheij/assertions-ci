@@ -7,8 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-07: a gate for dependency minimums
+
+Minor release. Metrics 0.8.0, Math 0.7.0 and Tracing 0.5.0 shipped a raised TUnit minimum (1.90.2, from Renovate
+updates) that their CHANGELOGs did not name. A package repository adopts this release through Renovate's update of its
+pins; nothing else changes in the repository.
+
 ### Added
 
+- **Dependency minimum gate** (`scripts/dependency_minimums.py`, a step of `package-ci.yml`): compares the dependency
+  minimums of each packed package with its last published version on nuget.org, in each target framework that version
+  also has. Each raised minimum needs a line in the version's CHANGELOG section that names the dependency in code
+  formatting and gives the new minimum. For a version not on nuget.org yet, a missing line fails a release build and a
+  release pull request (a build whose CHANGELOG has a section for the version), and the failure prints the line to
+  add. On other builds it is a notice, so Renovate's automerge keeps working. A failure to read nuget.org fails a
+  release build only.
 - **TUnit contract tests for #7805 and #7853.** `Pr7805_AsyncDelegateNullabilityTests.cs` pins that a lambda or
   method group returning `Task<T>`, passed to `Assert.That`, compiles without CS8619 or CS8621;
   `Pr7853_CompletesWithinTests.cs` pins that `CompletesWithin` gives the result of a `Task<T>`, reports a canceled task
@@ -361,7 +374,8 @@ Linux and the Codecov OIDC upload.
 - **actionlint** and **script test** workflows; zizmor and CodeQL now run on every change, so all four can be
   required status checks.
 
-[unreleased]: https://github.com/JohnVerheij/assertions-ci/compare/v1.9.0...HEAD
+[unreleased]: https://github.com/JohnVerheij/assertions-ci/compare/v1.10.0...HEAD
+[1.10.0]: https://github.com/JohnVerheij/assertions-ci/compare/v1.9.0...v1.10.0
 [1.9.0]: https://github.com/JohnVerheij/assertions-ci/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/JohnVerheij/assertions-ci/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/JohnVerheij/assertions-ci/compare/v1.6.0...v1.7.0
