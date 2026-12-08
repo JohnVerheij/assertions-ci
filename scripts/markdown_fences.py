@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """The fenced code blocks of a Markdown text, found as CommonMark finds them, and what each line is; used by
-readme_samples.py and docs_linkcheck.py. A fence is three or more backticks or tildes. It opens a block when it is
-indented at most three spaces from the content of its container: the page, a list item (its content starts after the
-marker and its spaces) or a block quote (after the '>' and one space). A backtick fence's info string has no backtick,
-so a line such as '```x``` text' is inline code, not a block. A block closes at a fence of the same character, at least
-as long, with nothing after it but spaces and indented at most three spaces from the same content; a line such as
-'``` More text.' does not close it. A block also ends where its container ends: a list item at a line indented less
-than its content, a block quote at a line without its '>'. A block that no fence closes and no container ends runs to
-the end of the text, so the rest of the page renders as code.
+readme_samples.py, docs_linkcheck.py and dependency_minimums.py. A fence is three or more backticks or tildes. It opens
+a block when it is indented at most three spaces from the content of its container: the page, a list item (its content
+starts after the marker and its spaces) or a block quote (after the '>' and one space). A backtick fence's info string
+has no backtick, so a line such as '```x``` text' is inline code, not a block. A block closes at a fence of the same
+character, at least as long, with nothing after it but spaces and indented at most three spaces from the same content; a
+line such as '``` More text.' does not close it. A block also ends where its container ends: a list item at a line
+indented less than its content, a block quote at a line without its '>'. A block that no fence closes and no container
+ends runs to the end of the text, so the rest of the page renders as code.
 
 The containers and blocks around a fence are followed as far as they decide where a fence can be: list items (an
 ordered item that does not start at 1, or an empty item, with nothing after its marker but spaces, cannot interrupt a
