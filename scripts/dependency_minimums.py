@@ -265,6 +265,12 @@ def cells(row: str) -> int:
     return len(re.split(r"(?<!\\)\|", row.removeprefix("|").removesuffix("|")))
 
 
+def header_row(text: str, kind: str) -> str:
+    """The header row of a table, without its list item markers when its line started a block (a list item); a line that
+    continues a paragraph, such as '2. | a |' under it, keeps them, since cmark reads them as text there."""
+    return LIST_MARKERS.sub("", text) if kind == markdown_fences.TEXT else text
+
+
 def entries(section: str) -> list[str]:
     """The entries of a section: paragraphs (also list items), each wrapped over several lines joined into one, headings
     and the rows of GitHub tables, as cmark reads them (markdown_fences.scan), without block quote markers and HTML
@@ -272,10 +278,11 @@ def entries(section: str) -> list[str]:
     lines = markdown_fences.lines_of(section)
     found: list[list[str]] = []
     table = False
+    previous = markdown_fences.BLANK
     for line, kind in zip(lines, markdown_fences.scan(lines).kinds):
         text = QUOTE_MARKERS.sub("", line).strip()
         delimiter = kind == markdown_fences.CONTINUED and not table and "|" in text and TABLE_DELIMITER.match(text)
-        if delimiter and cells(text) == cells(LIST_MARKERS.sub("", found[-1][-1])):
+        if delimiter and cells(text) == cells(header_row(found[-1][-1], previous)):
             # A table interrupts the paragraph: its line before is the header row (in a list item, after the marker),
             # and each row after is an entry.
             table = True
@@ -285,6 +292,7 @@ def entries(section: str) -> list[str]:
         elif kind in (markdown_fences.TEXT, markdown_fences.CONTINUED):
             table = table and kind == markdown_fences.CONTINUED
             found.append([text])
+        previous = kind
     joined = (re.sub(r"<!--.*?-->", "", " ".join(entry)) for entry in found)
     return [entry for entry in joined if entry]
 

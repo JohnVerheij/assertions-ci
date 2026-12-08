@@ -305,6 +305,12 @@ class RaiseTests(unittest.TestCase):
         self.assertFalse(gate.mentioned(in_item.format(a="1.0.0"), item))
         self.assertTrue(gate.mentioned(in_item.format(a="2.0.0"), item))
         self.assertEqual(gate.entries("1. - | a |\n     |-|\n     | b |"), ["1. - | a |", "| b |"])
+        # "2." cannot start a list inside a paragraph, so under one it is header text, not a list marker.
+        under_paragraph = "Updated dependencies:\n2. | Dependency | Minimum |\n---|---|---\n| | `A` | {a} |\n| | `B` | 2.0.0 |"
+        self.assertFalse(gate.mentioned(under_paragraph.format(a="1.0.0"), item))
+        self.assertTrue(gate.mentioned(under_paragraph.format(a="2.0.0"), item))
+        self.assertEqual(gate.entries(under_paragraph.format(a="1.0.0")),
+                         ["Updated dependencies:", "2. | Dependency | Minimum |", "| | `A` | 1.0.0 |", "| | `B` | 2.0.0 |"])
 
     def test_html_comments_are_left_out_of_an_entry(self):
         item = gate.Raise("A", "1.0.0", "2.0.0", ())
