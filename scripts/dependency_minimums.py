@@ -3,18 +3,22 @@
 Compares the dependency minimums of each packed package with those of its baseline, the highest version on nuget.org
 that is not above the packed one: the version before it, or the version itself once it is published. A raised minimum
 reaches every consumer, so the CHANGELOG section of the version must say so: for each raised dependency, one entry of
-the section (a list item, also one wrapped over several lines) names the dependency in code formatting and gives its
-new minimum, not as the old one after "from", for example
+the section (a paragraph, also one wrapped over several lines, such as a list item; a heading; or a table row) names
+the dependency in code formatting and gives its new minimum, not as the old one after "from", for example
 
   - **`TUnit.Assertions`** and **`TUnit.Core`** minimum versions raised from 1.85.0 to 1.90.2.
 
+Entries are read as cmark reads the section (markdown_fences.scan), with GitHub's tables; HTML comments and code do
+not count. A version also counts with a zero fourth part written or left out, which NuGet reads as equal, as 1.90.2.0
+for 1.90.2; so does the heading of the section, as [0.9.0] for a packed 0.9.0.0.
+
 Only a target framework the published version also has is compared. A dependency the published version did not have
 is new, not raised; one it had without a lower bound had no minimum, so a lower bound added later is a raise. The check
-is enforced (exit code 1 when an entry is missing) for a raise in a package that is not on nuget.org yet, on a release
-build and on any build whose CHANGELOG.md has a heading for the version, also one with nothing under it: a release pull
-request; on other builds it is a notice. A package version that is already on nuget.org, after its release or as one
-package of a partly published release, is compared with itself as published, so a dependency update since then is a
-notice. A notice names the entry the next release needs, so the update still merges, and that entry under
+is enforced (exit code 1 when an entry is missing) for a raise in a package version that is not on nuget.org yet, on a
+release build and on any build whose CHANGELOG.md has a heading for the version, also one with nothing under it: a
+release pull request; on other builds it is a notice. A package version that is already on nuget.org, after its release
+or as one package of a partly published release, is compared with itself as published, so a dependency update since
+then is a notice. A notice names the entry the next release needs, so the update still merges, and that entry under
 [Unreleased] answers it. The adapter's dependency on its own core package (same version, lockstep) is not checked.
 
 Environment:
@@ -22,9 +26,10 @@ Environment:
   RELEASE         'true' on a release build, otherwise 'false'
   FLAT_CONTAINER  optional, the flat container base URL (default https://api.nuget.org/v3-flatcontainer/)
 Usage: dependency_minimums.py <artifacts-dir> <CHANGELOG.md>
-Exit code 1 on wrong usage, when the CHANGELOG or a packed package cannot be read, when the packed packages differ in
-version, when an enforced section lacks an entry, and on a release build when the comparison with nuget.org fails, for
-example when nuget.org cannot be read (on other builds that is a warning).
+Exit code 1 on wrong usage, when the CHANGELOG or a packed package cannot be read (also a packed version or dependency
+minimum that is not a version), when the packed packages differ in version, when an enforced raise has no entry, and on
+a release build when the comparison with nuget.org fails, for example when nuget.org cannot be read (on other builds
+that is a warning).
 """
 
 from __future__ import annotations
@@ -32,6 +37,7 @@ from __future__ import annotations
 import glob
 import http.client
 import json
+import lzma
 import os
 import re
 import sys
@@ -43,13 +49,20 @@ import zlib
 from dataclasses import dataclass
 from typing import Callable
 
+import markdown_fences
 from release_notes import extract
 
 DEFAULT_FLAT_CONTAINER = "https://api.nuget.org/v3-flatcontainer/"
-HEADING = re.compile(r"#{1,6}(?:\s|$)")
-BULLET_ITEM = re.compile(r"[-*+]\s")
-ORDERED_ITEM = re.compile(r"(\d{1,9})[.)]\s")
-AFTER_FROM = re.compile(r"\bfrom\s*[`*_]*$", re.IGNORECASE)   # "from" right before a version, also formatted
+# "from" right before a version, also formatted or linked, as in **from**, _from_ (an underscore is a word character
+# for \b) or from [1.0.0](link).
+AFTER_FROM = re.compile(r"(?<![^\W_])from[\s`*_\[]*$", re.IGNORECASE)
+CHANGELOG_HEADING = re.compile(r"^## \[([^\]\n]*)\]", re.MULTILINE)
+# The block quote markers at the start of a line.
+QUOTE_MARKERS = re.compile(r"^[ \t]*(?:>[ \t]?)+")
+# The delimiter row of a GitHub table ('| --- | :-: |'), under a header row with as many cells.
+TABLE_DELIMITER = re.compile(r"\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$")
+# A NuGet version: up to four numeric parts, then optionally a prerelease and build metadata.
+NUGET_VERSION = re.compile(r"[0-9]+(?:\.[0-9]+){0,3}(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z.-]+)?")
 
 Fetch = Callable[[str], dict]
 FetchText = Callable[[str], str]
@@ -158,12 +171,17 @@ def parse_nuspec(xml: str) -> Nuspec:
 
 
 def read_packed(nupkg_path: str) -> Nuspec:
-    """The .nuspec at the root of a packed package."""
+    """The .nuspec at the root of a packed package; a ValueError when its version or a dependency minimum is not a
+    version."""
     with zipfile.ZipFile(nupkg_path) as archive:
         names = [name for name in archive.namelist() if "/" not in name and name.endswith(".nuspec")]
         if len(names) != 1:
             raise ValueError(f"{nupkg_path}: expected one .nuspec at the root, found {len(names)}")
-        return parse_nuspec(archive.read(names[0]).decode("utf-8-sig"))
+        nuspec = parse_nuspec(archive.read(names[0]).decode("utf-8-sig"))
+    for version in (nuspec.version, *nuspec.minimums.values()):
+        if not NUGET_VERSION.fullmatch(version or "0"):
+            raise ValueError(f"{nupkg_path}: {version!r} is not a version")
+    return nuspec
 
 
 def baseline_version(published: list[str], version: str) -> str | None:
@@ -188,9 +206,10 @@ def raises(packed: Nuspec, baseline: Nuspec, skipped: set[str]) -> list[Raise]:
     return merge([Raise(dep, old, new, tuple(sorted(fws))) for (dep, old, new), fws in found.items()])
 
 
-def identity(item: Raise) -> tuple[str, str]:
-    """A raise by dependency ID and new minimum, without regard to case."""
-    return (item.dependency.lower(), normalize(item.new))
+def identity(item: Raise) -> tuple[str, tuple]:
+    """A raise by dependency ID, without regard to case, and new minimum, with equal versions such as 1.90.2 and
+    1.90.2.0 as one."""
+    return (item.dependency.lower(), version_key(item.new))
 
 
 def floor_key(version: str | None) -> tuple:
@@ -201,9 +220,9 @@ def floor_key(version: str | None) -> tuple:
 def merge(items: list[Raise]) -> list[Raise]:
     """One entry per dependency and new minimum, across frameworks and packages: the lowest old minimum and the union
     of the frameworks. The CHANGELOG entry names the new minimum, which is what a consumer must have."""
-    firsts: dict[tuple[str, str], Raise] = {}
-    olds: dict[tuple[str, str], str | None] = {}
-    frameworks: dict[tuple[str, str], set[str]] = {}
+    firsts: dict[tuple[str, tuple], Raise] = {}
+    olds: dict[tuple[str, tuple], str | None] = {}
+    frameworks: dict[tuple[str, tuple], set[str]] = {}
     for item in items:
         key = identity(item)
         if key not in firsts:
@@ -237,38 +256,55 @@ def suggested_lines(items: list[Raise], every: list[Raise] | None = None) -> lis
     return lines
 
 
+def cells(row: str) -> int:
+    """The number of cells of a GitHub table row: the parts between pipes that no backslash escapes, without a pipe at
+    the start or end of the row."""
+    return len(re.split(r"(?<!\\)\|", row.removeprefix("|").removesuffix("|")))
+
+
 def entries(section: str) -> list[str]:
-    """The entries of a section: list items, headings and paragraphs, each wrapped over several lines joined into one
-    (CommonMark's rules for where a heading or list item starts). HTML comments do not count."""
-    found: list[str] = []
-    continues = False
-    ordered = False
-    indent = 0
-    for line in re.sub(r"<!--.*?-->", "", section, flags=re.S).splitlines():
-        text = line.strip()
-        if not text:
-            continues = False
-            continue
-        heading = HEADING.match(text)
-        number = ORDERED_ITEM.match(text)
-        depth = len(line) - len(line.lstrip())
-        # An ordered item breaks into a wrapped entry only as the first item (1) or as the next item of the ordered list
-        # the entry is in, which starts no deeper than the entry; a deeper line such as "2026. Now ..." is wrapped text.
-        next_item = ordered and depth <= indent
-        starts = heading or BULLET_ITEM.match(text) or (number and (number.group(1) == "1" or next_item))
-        if continues and not starts:
-            found[-1] += " " + text
-        else:
-            found.append(text)
-            ordered, indent = bool(number), depth
-        continues = not heading
-    return found
+    """The entries of a section: paragraphs (also list items), each wrapped over several lines joined into one, headings
+    and the rows of GitHub tables, as cmark reads them (markdown_fences.scan), without block quote markers and HTML
+    comments. A setext heading underline or a thematic break ends an entry; HTML blocks and code are no entries."""
+    lines = markdown_fences.lines_of(section)
+    found: list[list[str]] = []
+    table = False
+    for line, kind in zip(lines, markdown_fences.scan(lines).kinds):
+        text = QUOTE_MARKERS.sub("", line).strip()
+        delimiter = "|" in text and TABLE_DELIMITER.match(text)
+        if kind == markdown_fences.CONTINUED and not table and delimiter and cells(text) == cells(found[-1][-1]):
+            # A table interrupts the paragraph: its line before is the header row, and each row after is an entry.
+            table = True
+            found.append([found[-1].pop()])
+        elif kind == markdown_fences.CONTINUED and not table:
+            found[-1].append(text)
+        elif kind in (markdown_fences.TEXT, markdown_fences.CONTINUED):
+            table = table and kind == markdown_fences.CONTINUED
+            found.append([text])
+    joined = (re.sub(r"<!--.*?-->", "", " ".join(entry)) for entry in found)
+    return [entry for entry in joined if entry]
+
+
+def version_pattern(version: str) -> re.Pattern[str]:
+    """The version in text, not as part of a longer version or word (any case; an underscore around it, as in _1.90.2_,
+    is emphasis, but one inside a word, as in 1.90.2_1, is not), also in the forms NuGet reads as equal: zero parts
+    added up to four, and a zero fourth part left out, so 1.90.2 and 1.90.2.0 are one version. A third part is never
+    left out: 10.0 reads as a .NET version, not as 10.0.0."""
+    release, dash, prerelease = normalize(version).partition("-")
+    parts = release.split(".")
+    if len(parts) == 4 and int(parts[3]) == 0:
+        parts.pop()
+    zeros = 4 - len(parts)
+    text = r"\.".join(re.escape(part) for part in parts) + rf"(?:\.0){{0,{zeros}}}" + re.escape(dash + prerelease)
+    before = r"(?<![^\W_])(?<![^\W_]_)(?<!\.)"
+    after = r"(?![^\W_]|-|\.[^\W_]|\.-|\._|_[^\W_])"
+    return re.compile(before + text + after, re.IGNORECASE)
 
 
 def mentioned(section: str, item: Raise) -> bool:
     """An entry of the section names the dependency in code formatting and gives its new minimum, not as the old one
     after "from" (any case)."""
-    version = re.compile(rf"(?<![\w.]){re.escape(item.new)}(?![\w-]|\.[\w-])", re.IGNORECASE)
+    version = version_pattern(item.new)
     name = f"`{item.dependency}`".lower()
     for entry in entries(section):
         if name in entry.lower():
@@ -290,6 +326,14 @@ def compare(packed: Nuspec, skipped: set[str], fetch: Fetch, fetch_text: FetchTe
     return Comparison(packed.id, baseline, is_published, tuple(raises(packed, nuspec, skipped)))
 
 
+def heading_version(changelog: str, version: str) -> str:
+    """The version as a heading of the CHANGELOG writes it, in a form an entry may also use (version_pattern), such as
+    0.9.0 for a packed 0.9.0.0; without such a heading, the version without its build metadata."""
+    pattern = version_pattern(version)
+    headings = (match.group(1) for match in CHANGELOG_HEADING.finditer(changelog))
+    return next((heading for heading in headings if pattern.fullmatch(heading)), version.split("+", 1)[0])
+
+
 def changelog_section(changelog: str, version: str) -> str | None:
     """The CHANGELOG section of the version; an empty string for a heading with nothing under it, None without one."""
     try:
@@ -305,7 +349,7 @@ def advice(comparisons: list[Comparison], items: list[Raise], where: str, every:
     baselines = {c.baseline for c in comparisons if c.baseline and any(identity(r) in keys for r in c.raises)}
     return (
         f"Dependency minimums raised since {', '.join(sorted(baselines, key=version_key))} that {where} does not name."
-        " Add:%0A" + "%0A".join(suggested_lines(items, every))
+        " Add:\n" + "\n".join(suggested_lines(items, every))
     )
 
 
@@ -321,9 +365,9 @@ def report(comparisons: list[Comparison], version: str, changelog: str, release:
         return True
     section = changelog_section(changelog, version)
     unreleased = changelog_section(changelog, "Unreleased") or ""
-    # Only a raise in a package that is not on nuget.org yet is enforced, by the section of the version. A package
-    # already there, such as the version itself after its release or one package of a partly published release, keeps
-    # its published notes, so the notice asks for a line under [Unreleased], and that line answers it.
+    # Only a raise in a package version that is not on nuget.org yet is enforced, by the section of the version. A
+    # package version already there, such as the version itself after its release or one package of a partly published
+    # release, keeps its published notes, so the notice asks for a line under [Unreleased], and that line answers it.
     # An error names the raise as the unpublished packages have it, with their own old minimum.
     pending = [comparison for comparison in comparisons if not comparison.published]
     pending_raises = {identity(item): item for item in merge([raised for c in pending for raised in c.raises])}
@@ -347,9 +391,9 @@ def report(comparisons: list[Comparison], version: str, changelog: str, release:
         change = f"raised from {item.old} to {item.new}" if item.old else f"set to {item.new}, none before"
         print(f"{item.dependency}: minimum {change} ({frameworks}; {state})")
     if errors:
-        print(f"::error::{advice(pending, errors, f'the CHANGELOG section of {version}', found)}")
+        print(f"::error::{escape(advice(pending, errors, f'the CHANGELOG section of {version}', found))}")
     if notices:
-        print(f"::notice::{advice(comparisons, notices, 'the [Unreleased] section of the CHANGELOG', found)}")
+        print(f"::notice::{escape(advice(comparisons, notices, 'the [Unreleased] section of the CHANGELOG', found))}")
     return not errors
 
 
@@ -379,9 +423,11 @@ def main(argv: list[str], env: dict[str, str], fetch: Fetch = http_fetch, fetch_
         with open(changelog_path, encoding="utf-8") as handle:
             changelog = handle.read()
         packed = [read_packed(path) for path in paths]
-        # A broken archive can also fail in zlib or end early; an encrypted one raises RuntimeError.
+        # A broken archive can also fail in zlib or lzma or end early; an encrypted one raises RuntimeError.
         versions = {version_key(nuspec.version): normalize(nuspec.version) for nuspec in packed}
-    except (OSError, ValueError, zipfile.BadZipFile, ET.ParseError, zlib.error, EOFError, RuntimeError) as error:
+    except (
+        OSError, ValueError, zipfile.BadZipFile, ET.ParseError, zlib.error, lzma.LZMAError, EOFError, RuntimeError
+    ) as error:
         print(f"::error::Could not read the CHANGELOG or a packed package: {escape(str(error))}")
         return 1
     if len(versions) > 1:
@@ -394,7 +440,7 @@ def main(argv: list[str], env: dict[str, str], fetch: Fetch = http_fetch, fetch_
         level = "error" if release else "warning"
         print(f"::{level}::Could not compare the dependency minimums: {escape(str(error))}")
         return 1 if release else 0
-    version = packed[0].version.split("+", 1)[0]
+    version = heading_version(changelog, packed[0].version)
     return 0 if report(comparisons, version, changelog, release) else 1
 
 

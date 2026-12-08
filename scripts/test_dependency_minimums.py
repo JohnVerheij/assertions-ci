@@ -5,6 +5,7 @@ from __future__ import annotations
 import http.client
 import io
 import json
+import lzma
 import os
 import runpy
 import shutil
@@ -251,7 +252,8 @@ class RaiseTests(unittest.TestCase):
         self.assertTrue(gate.mentioned("- `TUnit.Core` raised to 2.0.0-RC.1.", gate.Raise("TUnit.Core", None, "2.0.0-rc.1", ())))
         for section in ("- `TUnit.Core` raised to 1.90.20.", "- `TUnit.Core` raised to 1.90.2-rc.1.",
                         "- `TUnit.Core` raised to 11.90.2.", "- `TUnit.Core` raised.\n- Needs 1.90.2.",
-                        "- TUnit.Core raised to 1.90.2."):
+                        "- TUnit.Core raised to 1.90.2.", "- `TUnit.Core` raised to 1.90.2_1.", "- `TUnit.Core` raised to 1.90.2._x.",
+                        "- `TUnit.Core` raised to x_1.90.2."):
             with self.subTest(section=section):
                 self.assertFalse(gate.mentioned(section, item))
 
@@ -264,15 +266,70 @@ class RaiseTests(unittest.TestCase):
             with self.subTest(section=section):
                 self.assertTrue(gate.mentioned(section, item))
         for section in ("- `TUnit.Core` raised.\n- 1.90.2 is new.", "### `TUnit.Core`\n1.90.2", "- `TUnit.Core` raised.\n\n1.90.2",
-                        "- `TUnit.Core` raised.\n1. 1.90.2 is new.", "1. `TUnit.Core` raised.\n2. 1.90.2 is new."):
+                        "- `TUnit.Core` raised.\n1. 1.90.2 is new.", "1. `TUnit.Core` raised.\n2. 1.90.2 is new.",
+                        "- `TUnit.Core` raised.\n2. 1.90.2 is new."):
             with self.subTest(section=section):
                 self.assertFalse(gate.mentioned(section, item))
+
+    def test_a_setext_underline_a_thematic_break_or_code_ends_an_entry(self):
+        item = gate.Raise("TUnit.Core", "1.85.0", "1.90.2", ())
+        self.assertTrue(gate.mentioned("`TUnit.Core` minimum\nraised to 1.90.2\n---\nOther text.", item))
+        for section in ("`TUnit.Core` minimum updated\n----------------------------\nThe application version is 1.90.2.",
+                        "`TUnit.Core` minimum updated\n===\nThe application version is 1.90.2.",
+                        "- `TUnit.Core` raised.\n***\nThe application version is 1.90.2.",
+                        "- `TUnit.Core` raised.\n```\n1.90.2\n```", "`TUnit.Core` raised.\n\n    1.90.2"):
+            with self.subTest(section=section):
+                self.assertFalse(gate.mentioned(section, item))
+        self.assertEqual(gate.entries("Title\n===\n- a\n  b\n<!-- c -->\n- d"), ["Title", "===", "- a b", "- d"])
+
+    def test_a_block_quote_marker_is_not_part_of_an_entry(self):
+        item = gate.Raise("A", "1.0.0", "2.0.0", ())
+        self.assertTrue(gate.mentioned("> - `A` raised\n> to 2.0.0.", item))
+        for section in ("> [!NOTE]\n> **`A`** minimum version raised from\n> 2.0.0 to 3.0.0.", "> - `A` raised from\n> 2.0.0 to 3.0.0."):
+            with self.subTest(section=section):
+                self.assertFalse(gate.mentioned(section, item))
+        self.assertEqual(gate.entries("> > - a\n> > b"), ["- a b"])
+
+    def test_each_row_of_a_table_is_an_entry(self):
+        item = gate.Raise("A", "1.0.0", "2.0.0", ())
+        table = "Raised:\n| Dependency | Minimum |\n| --- | :-: |\n| `A` | {a} |\n| `B` | 2.0.0 |"
+        self.assertFalse(gate.mentioned(table.format(a="1.0.0"), item))
+        self.assertTrue(gate.mentioned(table.format(a="2.0.0"), item))
+        self.assertEqual(gate.entries("| a |\n|-|\n| `A` |\nText\n- b\n  c"), ["| a |", "| `A` |", "Text", "- b c"])
+        self.assertEqual(gate.entries("Not a table:\n| a\n- b"), ["Not a table: | a", "- b"])
+        # A delimiter row with another number of cells than the row above it makes no table, so the paragraph goes on.
+        self.assertTrue(gate.mentioned("- `A` | raised to\n  |---|\n  2.0.0.", item))
+        self.assertEqual(gate.entries("a \\| b | c\n|-|-|\n| x |\n|-|"), ["a \\| b | c", "| x |", "|-|"])
+        self.assertEqual(gate.entries("a \\| b\n|-|-|"), ["a \\| b |-|-|"])
+
+    def test_html_comments_are_left_out_of_an_entry(self):
+        item = gate.Raise("A", "1.0.0", "2.0.0", ())
+        self.assertTrue(gate.mentioned("- `A` raised <!-- note\n  --> to 2.0.0.", item))
+        self.assertTrue(gate.mentioned("Text <!--\n- `A` raised to 2.0.0.\n-->", item))
+        self.assertEqual(gate.entries("<!-- a -->\n\n- b <!-- c -->"), ["- b "])
+
+    def test_mentioned_reads_a_zero_fourth_part_as_the_same_version(self):
+        for new, text in (("1.90.2.0", "1.90.2"), ("1.90.2", "1.90.2.0"), ("2.0.0.0-rc", "2.0.0-RC"), ("1.90", "1.90.0")):
+            with self.subTest(new=new, text=text):
+                self.assertTrue(gate.mentioned(f"- `A` raised to {text}.", gate.Raise("A", "1.0", new, ())))
+        for new, text in (("1.90.2.1", "1.90.2"), ("1.90.2", "1.90.2.1"), ("10.0.0", ".NET 10.0"), ("1.90.2.0", "1.90.2.0.0")):
+            with self.subTest(new=new, text=text):
+                self.assertFalse(gate.mentioned(f"- `A` raised to {text}.", gate.Raise("A", "1.0", new, ())))
+
+    def test_merge_reads_a_zero_fourth_part_as_the_same_minimum(self):
+        merged = gate.merge([gate.Raise("A", "1.0.0", "1.90.2", ("net10.0",)), gate.Raise("A", "1.0.0", "1.90.2.0", ("net11.0",))])
+        self.assertEqual(merged, [gate.Raise("A", "1.0.0", "1.90.2", ("net10.0", "net11.0"))])
 
     def test_mentioned_needs_the_new_minimum_not_the_old_one_or_a_comment(self):
         item = gate.Raise("A", "1.0.0", "2.0.0", ())
         self.assertTrue(gate.mentioned("- `A` raised from 1.0.0 to 2.0.0.", item))
         self.assertTrue(gate.mentioned("- `A` raised from 2.0.0 to 3.0.0 and later to 2.0.0 again.", item))
+        for section in ("- `A` raised to _2.0.0_.", "- `A` raised to __2.0.0__.", "- `A` raised to [2.0.0](https://x.test)."):
+            with self.subTest(section=section):
+                self.assertTrue(gate.mentioned(section, item))
         for section in ("- `A` raised from 2.0.0 to 3.0.0.", "- `A` raised from `2.0.0` to `3.0.0`.", "- `A` raised from **2.0.0** to 3.0.0.",
+                        "- `A` raised **from** 2.0.0 to 3.0.0.", "- `A` raised **from**\n  2.0.0 to 3.0.0.", "- `A` raised _from_ `2.0.0`.",
+                        "- `A` raised from [2.0.0](https://x.test) to 3.0.0.",
                         "<!-- `A` 2.0.0 -->", "- `A` raised <!-- 2.0.0 -->."):
             with self.subTest(section=section):
                 self.assertFalse(gate.mentioned(section, item))
@@ -313,6 +370,15 @@ class ReportTests(unittest.TestCase):
         self.assertIn("::error::Dependency minimums raised since 0.8.0 that the CHANGELOG section of 0.9.0 does not name. "
                       f"Add:%0A{TUNIT_LINE}", out)
         self.assertIn("TUnit.Core: minimum raised from 1.85.0 to 1.90.2 (net10.0; missing from the CHANGELOG)", out)
+
+    def test_the_advice_is_escaped_for_the_workflow_command(self):
+        comparison = gate.Comparison("X", "0.8.0", False, (gate.Raise("A%B", "1.0.0", "2.0.0", ()),))
+        passed, out = self.run_report([comparison], "## [0.9.0] - 2026-12-07\n\n- Other.\n")
+        self.assertFalse(passed)
+        self.assertIn("does not name. Add:%0A- **`A%25B`** minimum version raised from 1.0.0 to 2.0.0.\n", out)
+        _, out = self.run_report([comparison], "")
+        self.assertIn("::notice::Dependency minimums raised since 0.8.0 that the [Unreleased] section of the CHANGELOG does not "
+                      "name. Add:%0A- **`A%25B`**", out)
 
     def test_release_pull_request_with_an_empty_section_fails(self):
         passed, out = self.run_report([self.adapter_comparison()], "## [0.9.0] - 2026-12-07\n\n## [0.8.0] - 2026-11-01\n\n- Old.\n")
@@ -505,7 +571,8 @@ class MainTests(unittest.TestCase):
         self.assertIn("::error::Could not read the CHANGELOG or a packed package: File is not a zip file", out)
 
     def test_a_broken_archive_stream_is_an_error(self):
-        for error in (zlib.error("Error -3 while decompressing data"), EOFError("compressed file ended"), RuntimeError("encrypted")):
+        for error in (zlib.error("Error -3 while decompressing data"), lzma.LZMAError("Corrupt input data"), EOFError("compressed file ended"),
+                      RuntimeError("encrypted")):
             with self.subTest(error=error), mock.patch.object(gate, "read_packed", side_effect=error):
                 code, out = self.run_main({"PACKAGE": "LogAssertions"})
                 self.assertEqual(code, 1)
@@ -517,6 +584,33 @@ class MainTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertNotIn("differ in version", out)
         self.assertIn("the CHANGELOG section of 0.9.0 does not name", out)
+
+    def test_the_section_is_found_by_an_equal_version(self):
+        write_nupkg(self.artifacts, "LogAssertions.0.9.0.nupkg", nuspec("LogAssertions", "0.9.0.0", {"net10.0": {"A": "1.0.0"}}))
+        for heading in ("0.9.0", "0.9.0.0"):
+            with self.subTest(heading=heading):
+                self.write_changelog(f"## [Unreleased]\n\n## [{heading}] - 2026-12-07\n\n- Other.\n")
+                code, out = self.run_main({"PACKAGE": "LogAssertions"})
+                self.assertEqual(code, 1)
+                self.assertIn(f"::error::Dependency minimums raised since 0.8.0 that the CHANGELOG section of {heading} does not name", out)
+        for changelog in ("## [Unreleased]\n\n## [0.8.0] - 2026-11-01\n\n- Old.\n", "## [0.9] - 2026-12-07\n\n- Other.\n",
+                          "## [ 0.9.0 ] - 2026-12-07\n\n- Other.\n", "## [0.9.0\n] - 2026-12-07\n\n- Other.\n"):
+            with self.subTest(changelog=changelog):
+                self.write_changelog(changelog)
+                code, out = self.run_main({"PACKAGE": "LogAssertions"})
+                self.assertEqual(code, 0)
+                self.assertIn("LogAssertions 0.9.0.0: no dependency minimum raised since 0.8.0", out)
+                self.assertIn("::notice::", out)
+
+    def test_a_packed_version_or_minimum_that_is_not_a_version_is_an_error(self):
+        for version, dependency, bad in (("0.9.0", "$(AVersion)", "$(AVersion)"), ("$(Version)", "1.0.0", "$(Version)"),
+                                         ("0.9.0", "1.0.0-$(Suffix)", "1.0.0-$(Suffix)"), ("0.9.0", "1.0.0.0.0", "1.0.0.0.0")):
+            with self.subTest(version=version, dependency=dependency):
+                write_nupkg(self.artifacts, "LogAssertions.0.9.0.nupkg", nuspec("LogAssertions", version, {"net10.0": {"A": dependency, "B": "(, 2.0]"}}))
+                code, out = self.run_main({"PACKAGE": "LogAssertions"})
+                self.assertEqual(code, 1)
+                self.assertIn(f"::error::Could not read the CHANGELOG or a packed package: {os.path.join(self.artifacts, 'LogAssertions.0.9.0.nupkg')}: "
+                              f"'{bad}' is not a version", out)
 
     def test_packages_that_differ_in_version_are_an_error(self):
         write_nupkg(self.artifacts, "LogAssertions.TUnit.0.9.0.nupkg", adapter("0.9.1", "1.90.2"))

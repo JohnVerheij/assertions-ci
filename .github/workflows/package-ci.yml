@@ -394,10 +394,10 @@ jobs:
 
       - name: Dependency minimum gate
         # scripts/dependency_minimums.py compares the dependency minimums of the packed packages with the highest
-        # version on nuget.org that is not above the packed one. In a package not yet on nuget.org, a raised minimum
-        # that the CHANGELOG section of the version does not name fails a release build and a release pull request (a
-        # build whose CHANGELOG has a heading for the version); anywhere else it is a notice, so a dependency update
-        # still merges.
+        # version on nuget.org that is not above the packed one. In a package version not yet on nuget.org, a raised
+        # minimum that the CHANGELOG section of the version does not name fails a release build and a release pull
+        # request (a build whose CHANGELOG has a heading for the version); anywhere else it is a notice, so a
+        # dependency update still merges.
         env:
           RELEASE: ${{ inputs.release }}
         run: python3 .assertions-ci/scripts/dependency_minimums.py ./artifacts CHANGELOG.md
