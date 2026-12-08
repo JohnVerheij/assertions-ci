@@ -301,6 +301,10 @@ class RaiseTests(unittest.TestCase):
         self.assertTrue(gate.mentioned("- `A` | raised to\n  |---|\n  2.0.0.", item))
         self.assertEqual(gate.entries("a \\| b | c\n|-|-|\n| x |\n|-|"), ["a \\| b | c", "| x |", "|-|"])
         self.assertEqual(gate.entries("a \\| b\n|-|-|"), ["a \\| b |-|-|"])
+        in_item = "- | Dependency | Minimum |\n  | --- | --- |\n  | `A` | {a} |\n  | `B` | 2.0.0 |"
+        self.assertFalse(gate.mentioned(in_item.format(a="1.0.0"), item))
+        self.assertTrue(gate.mentioned(in_item.format(a="2.0.0"), item))
+        self.assertEqual(gate.entries("1. - | a |\n     |-|\n     | b |"), ["1. - | a |", "| b |"])
 
     def test_html_comments_are_left_out_of_an_entry(self):
         item = gate.Raise("A", "1.0.0", "2.0.0", ())

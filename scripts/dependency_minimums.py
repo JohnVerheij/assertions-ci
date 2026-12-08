@@ -60,6 +60,8 @@ AFTER_FROM = re.compile(r"(?<![^\W_])from[\s`*_\[]*$", re.IGNORECASE)
 CHANGELOG_HEADING = re.compile(r"^## \[([^\]\n]*)\]", re.MULTILINE)
 # The block quote markers at the start of a line.
 QUOTE_MARKERS = re.compile(r"^[ \t]*(?:>[ \t]?)+")
+# The list item markers at the start of a line ('- ', '1. ', also nested as in '- 1. ').
+LIST_MARKERS = re.compile(r"^(?:(?:[-+*]|[0-9]{1,9}[.)])[ \t]+)+")
 # The delimiter row of a GitHub table ('| --- | :-: |'), under a header row with as many cells.
 TABLE_DELIMITER = re.compile(r"\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$")
 # A NuGet version: up to four numeric parts, then optionally a prerelease and build metadata.
@@ -272,9 +274,10 @@ def entries(section: str) -> list[str]:
     table = False
     for line, kind in zip(lines, markdown_fences.scan(lines).kinds):
         text = QUOTE_MARKERS.sub("", line).strip()
-        delimiter = "|" in text and TABLE_DELIMITER.match(text)
-        if kind == markdown_fences.CONTINUED and not table and delimiter and cells(text) == cells(found[-1][-1]):
-            # A table interrupts the paragraph: its line before is the header row, and each row after is an entry.
+        delimiter = kind == markdown_fences.CONTINUED and not table and "|" in text and TABLE_DELIMITER.match(text)
+        if delimiter and cells(text) == cells(LIST_MARKERS.sub("", found[-1][-1])):
+            # A table interrupts the paragraph: its line before is the header row (in a list item, after the marker),
+            # and each row after is an entry.
             table = True
             found.append([found[-1].pop()])
         elif kind == markdown_fences.CONTINUED and not table:
