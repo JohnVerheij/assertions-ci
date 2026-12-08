@@ -587,14 +587,13 @@ class MainTests(unittest.TestCase):
 
     def test_the_section_is_found_by_an_equal_version(self):
         write_nupkg(self.artifacts, "LogAssertions.0.9.0.nupkg", nuspec("LogAssertions", "0.9.0.0", {"net10.0": {"A": "1.0.0"}}))
-        for heading in ("0.9.0", "0.9.0.0"):
+        for heading in ("0.9.0", "0.9.0.0", "0.9", " 0.9.0 "):
             with self.subTest(heading=heading):
                 self.write_changelog(f"## [Unreleased]\n\n## [{heading}] - 2026-12-07\n\n- Other.\n")
                 code, out = self.run_main({"PACKAGE": "LogAssertions"})
                 self.assertEqual(code, 1)
                 self.assertIn(f"::error::Dependency minimums raised since 0.8.0 that the CHANGELOG section of {heading} does not name", out)
-        for changelog in ("## [Unreleased]\n\n## [0.8.0] - 2026-11-01\n\n- Old.\n", "## [0.9] - 2026-12-07\n\n- Other.\n",
-                          "## [ 0.9.0 ] - 2026-12-07\n\n- Other.\n", "## [0.9.0\n] - 2026-12-07\n\n- Other.\n"):
+        for changelog in ("## [Unreleased]\n\n## [0.8.0] - 2026-11-01\n\n- Old.\n", "## [0.9.0\n] - 2026-12-07\n\n- Other.\n"):
             with self.subTest(changelog=changelog):
                 self.write_changelog(changelog)
                 code, out = self.run_main({"PACKAGE": "LogAssertions"})

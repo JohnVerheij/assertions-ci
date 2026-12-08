@@ -9,8 +9,9 @@ the dependency in code formatting and gives its new minimum, not as the old one 
   - **`TUnit.Assertions`** and **`TUnit.Core`** minimum versions raised from 1.85.0 to 1.90.2.
 
 Entries are read as cmark reads the section (markdown_fences.scan), with GitHub's tables; HTML comments and code do
-not count. A version also counts with a zero fourth part written or left out, which NuGet reads as equal, as 1.90.2.0
-for 1.90.2; so does the heading of the section, as [0.9.0] for a packed 0.9.0.0.
+not count. A version in an entry also counts with a zero fourth part written or left out, which NuGet reads as equal,
+as 1.90.2.0 for 1.90.2. The section is the one whose heading NuGet reads as the version, as [0.9.0] or [0.9] for a
+packed 0.9.0.0, so no release pull request goes unenforced for the way its heading writes the version.
 
 Only a target framework the published version also has is compared. A dependency the published version did not have
 is new, not raised; one it had without a lower bound had no minimum, so a lower bound added later is a raise. The check
@@ -327,11 +328,16 @@ def compare(packed: Nuspec, skipped: set[str], fetch: Fetch, fetch_text: FetchTe
 
 
 def heading_version(changelog: str, version: str) -> str:
-    """The version as a heading of the CHANGELOG writes it, in a form an entry may also use (version_pattern), such as
-    0.9.0 for a packed 0.9.0.0; without such a heading, the version without its build metadata."""
-    pattern = version_pattern(version)
-    headings = (match.group(1) for match in CHANGELOG_HEADING.finditer(changelog))
-    return next((heading for heading in headings if pattern.fullmatch(heading)), version.split("+", 1)[0])
+    """The version as a heading of the CHANGELOG writes it, by the comparison of the lockstep check (version_key), such
+    as 0.9.0 or 0.9 for a packed 0.9.0.0; without such a heading, the version without its build metadata. This is
+    broader than version_pattern on purpose: a heading missed here would leave a release pull request unenforced."""
+    for match in CHANGELOG_HEADING.finditer(changelog):
+        try:
+            if version_key(match.group(1)) == version_key(version):
+                return match.group(1)
+        except ValueError:
+            continue   # not a version, such as [Unreleased]
+    return version.split("+", 1)[0]
 
 
 def changelog_section(changelog: str, version: str) -> str | None:
