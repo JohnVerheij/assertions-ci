@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **CONVENTIONS.md template:** new section "Modifiers return the same assertion". A modifier changes its assertion
+  and returns `this`; a new assertion on the same context loses the `.And`/`.Or` link in TUnit. Every package follows
+  it already. A package repository takes the section with `family_sync.py --write`.
 - **Renovate preset:** the rule that holds `Microsoft.CodeAnalysis` below the central version for Roslyn components
   also covers code-fix projects (`src/*.CodeFixes`) and `Microsoft.CodeAnalysis.CSharp.Workspaces` and
   `Microsoft.CodeAnalysis.Workspaces.Common`. Package repositories read the preset from `main`, so it applies on merge.
