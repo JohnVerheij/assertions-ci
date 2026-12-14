@@ -127,6 +127,13 @@ Required-public types (CRTP base classes that exist only to satisfy TUnit's
 "not for external derivation." They appear in the public API surface for binary-compat
 reasons but are hidden from IntelliSense.
 
+## Modifiers return the same assertion
+
+A modifier (`WithX(...)` and other calls that refine an assertion) changes the assertion it is called on and
+returns `this`. It never builds a new assertion on the same context: TUnit gives the `.And`/`.Or` link to the
+assertion built right after it and then clears it, so a second assertion built on that context runs without the
+assertion before `.And`/`.Or`. After `.And` that is a false pass, after `.Or` a false failure.
+
 ## Namespace strategy
 
 | Type / member | Namespace | Auto-imported? |
