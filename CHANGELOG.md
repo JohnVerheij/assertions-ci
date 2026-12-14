@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Renovate preset:** the rule that holds `Microsoft.CodeAnalysis` below the central version for Roslyn components
+  also covers code-fix projects (`src/*.CodeFixes`) and `Microsoft.CodeAnalysis.CSharp.Workspaces` and
+  `Microsoft.CodeAnalysis.Workspaces.Common`. Package repositories read the preset from `main`, so it applies on merge.
+
 ## [1.10.0] - 2026-12-08: a gate for dependency minimums
 
 Minor release. Metrics 0.8.0, Math 0.7.0 and Tracing 0.5.0 shipped raised dependency minimums, TUnit 1.90.2 among them
