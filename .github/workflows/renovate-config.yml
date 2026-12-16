@@ -31,7 +31,7 @@ jobs:
         # Renovate's own validator, without arguments: it finds .github/renovate.json and checks it as a repository
         # configuration. --strict also fails on a configuration that needs a migration. The image is pinned by
         # digest; Renovate updates it.
-        uses: docker://ghcr.io/renovatebot/renovate:45.32.5@sha256:96a5f517a981449ae2096c5c773056b333909859c26de77a5231af22511254ec
+        uses: docker://ghcr.io/renovatebot/renovate:45.39.1@sha256:5e7453bef0817962fcd2043a2f7a898bd21c182974b1f079708df7b01ad69141
         with:
           entrypoint: renovate-config-validator
           args: --strict
@@ -39,7 +39,7 @@ jobs:
       - name: Validate the family preset and the repository template
         # Files named on the command line count as global (self-hosted) configuration, where options such as
         # autodiscover are valid; --no-global checks them as repository configuration, which is what they are.
-        uses: docker://ghcr.io/renovatebot/renovate:45.32.5@sha256:96a5f517a981449ae2096c5c773056b333909859c26de77a5231af22511254ec
+        uses: docker://ghcr.io/renovatebot/renovate:45.39.1@sha256:5e7453bef0817962fcd2043a2f7a898bd21c182974b1f079708df7b01ad69141
         with:
           entrypoint: renovate-config-validator
           args: --strict --no-global renovate/family.json templates/package/.github/renovate.json
