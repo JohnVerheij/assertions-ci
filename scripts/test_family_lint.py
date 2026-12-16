@@ -40,6 +40,28 @@ def _matches(issues, needle):
     return any(needle in issue for issue in issues)
 
 
+# The same changelog after two previews of 1.2.0, and after the release.
+PREVIEWS = VALID.replace("## [1.1.0]", """## [1.2.0-preview.2] - 2026-06-04: second preview
+### Added
+- `Thing.Try()` tries a thing.
+
+## [1.2.0-preview.1] - 2026-06-03: first preview
+### Added
+- `Thing.Attempt()` tries a thing.
+
+## [1.1.0]""").replace("v1.1.0...HEAD\n", """v1.2.0-preview.2...HEAD
+[1.2.0-preview.2]: https://example.com/compare/v1.2.0-preview.1...v1.2.0-preview.2
+[1.2.0-preview.1]: https://example.com/compare/v1.1.0...v1.2.0-preview.1
+""")
+RELEASED = PREVIEWS.replace("## [1.2.0-preview.2]", """## [1.2.0] - 2026-06-05: third release
+### Added
+- `Thing.Try()` tries a thing.
+
+## [1.2.0-preview.2]""").replace("v1.2.0-preview.2...HEAD\n", """v1.2.0...HEAD
+[1.2.0]: https://example.com/compare/v1.1.0...v1.2.0
+""")
+
+
 class _Base(unittest.TestCase):
     def setUp(self):
         self._td = tempfile.TemporaryDirectory()
@@ -134,6 +156,28 @@ class ChangelogTests(_Base):
             with self.subTest(header=bad):
                 text = VALID.replace("## [1.0.0] - 2026-06-01: first release", f"{bad} - 2026-06-01: first release")
                 self.assertTrue(_matches(self.changelog(text), "malformed version header"))
+
+    def test_previews_are_valid_versions(self):
+        self.assertEqual(self.changelog(PREVIEWS), [])
+        self.assertEqual(self.changelog(RELEASED), [])
+
+    def test_other_suffixes_flagged(self):
+        for bad in ("1.2.0-preview", "1.2.0-preview.0", "1.2.0-preview.01", "1.2.0-preview1", "1.2.0-beta.1", "1.2.0-rc.1"):
+            with self.subTest(version=bad):
+                self.assertTrue(_matches(self.changelog(PREVIEWS.replace("1.2.0-preview.2", bad)), "malformed version header"))
+
+    def test_preview_above_its_release_flagged(self):
+        text = RELEASED.replace("[1.2.0] - 2026-06-05", "[X] - 2026-06-05").replace("[1.2.0-preview.2] - 2026-06-04", "[1.2.0] - 2026-06-04")
+        text = text.replace("[X] - 2026-06-05", "[1.2.0-preview.2] - 2026-06-05")
+        self.assertTrue(_matches(self.changelog(text), "[1.2.0-preview.2] should sit above [1.2.0], not below"))
+
+    def test_previews_are_ordered_by_number(self):
+        self.assertEqual(sorted(["1.2.0", "1.2.0-preview.10", "1.1.9", "1.2.0-preview.9", "1.2.1-preview.1"], key=fl._ver),
+                         ["1.1.9", "1.2.0-preview.9", "1.2.0-preview.10", "1.2.0", "1.2.1-preview.1"])
+
+    def test_preview_without_footer_flagged(self):
+        text = PREVIEWS.replace("[1.2.0-preview.1]: https://example.com/compare/v1.1.0...v1.2.0-preview.1\n", "")
+        self.assertTrue(_matches(self.changelog(text), "[1.2.0-preview.1] version section has no footer link"))
 
     def test_ascending_version_order_flagged(self):
         text = VALID.replace(
@@ -319,8 +363,8 @@ SECURITY = """# Security
 
 class ReadmeFactsTests(_Base):
     def repo(self, root_readme="**Requirements:** TUnit 1.83.0 or later.", adapter_readme=None, security=SECURITY,
-             props=PROPS):
-        _write(self.dir, "src/GrpcAssertions.TUnit/GrpcAssertions.TUnit.csproj", ADAPTER_CSPROJ)
+             props=PROPS, csproj=None):
+        _write(self.dir, "src/GrpcAssertions.TUnit/GrpcAssertions.TUnit.csproj", csproj or ADAPTER_CSPROJ)
         if props is not None:
             _write(self.dir, "Directory.Packages.props", props)
         if root_readme is not None:
@@ -378,6 +422,20 @@ class ReadmeFactsTests(_Base):
     def test_security_old_first_row_flagged(self):
         issues = self.repo(security=SECURITY.replace("`0.4.x`", "`0.3.x`", 1))
         self.assertEqual(issues, ["SECURITY.md: first supported version line is 0.3.x, the package version is 0.4.x"])
+
+    def test_security_of_a_preview_names_the_latest_release(self):
+        preview = "<Project><PropertyGroup><Version>0.5.0-preview.1</Version></PropertyGroup></Project>"
+        _write(self.dir, "CHANGELOG.md", "## [Unreleased]\n\n## [0.5.0-preview.1] - 2026-06-02: x\n\n## [0.4.1] - 2026-06-01: x\n\n"
+               "## [0.4.0] - 2026-05-01: x\n")
+        self.assertEqual(self.repo(csproj=preview), [])
+        self.assertEqual(self.repo(csproj=preview, security=SECURITY.replace("`0.4.x`", "`0.5.x`", 1)),
+                         ["SECURITY.md: first supported version line is 0.5.x, the latest release is 0.4.x"])
+
+    def test_security_of_a_first_preview_names_its_own_line(self):
+        preview = "<Project><PropertyGroup><Version>0.4.0-preview.1</Version></PropertyGroup></Project>"
+        self.assertEqual(self.repo(csproj=preview), [])
+        _write(self.dir, "CHANGELOG.md", "## [Unreleased]\n\n## [0.4.0-preview.1] - 2026-06-02: x\n")
+        self.assertEqual(self.repo(csproj=preview), [])
 
     def test_security_without_table_flagged(self):
         self.assertTrue(_matches(self.repo(security="# Security\n"), "no supported-versions table"))

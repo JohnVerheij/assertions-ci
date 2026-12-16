@@ -9,7 +9,8 @@ Checks, each exit 1 on a violation:
 - American English: no known British spellings in tracked text files (a word list; release history and snapshot
   baselines excepted);
 - README facts: the TUnit minimum in every README equals the central TUnit version, the adapter README names every
-  sibling package, and the first row of the SECURITY.md supported-versions table is the current version line;
+  sibling package, and the first row of the SECURITY.md supported-versions table is the current version line (for a
+  preview, the line of the latest release);
 - target frameworks: every project lists the target frameworks of the adapter project (a Roslyn component targets
   netstandard2.0 instead), and the .NET badge and the requirements line of every README name exactly those .NET
   versions;
@@ -29,14 +30,18 @@ import family_sync
 
 ALLOWED_H3 = {"Added", "Changed", "Deprecated", "Removed", "Fixed", "Security", "BREAKING"}
 ORDER = ["Added", "Changed", "Deprecated", "Removed", "Fixed", "Security"]
-VER_RE = re.compile(r"^## \[(\d+\.\d+\.\d+)\] - \d{4}-\d{2}-\d{2}: \S.*$")
-VER_LOOSE = re.compile(r"^## \[(\d+\.\d+\.\d+)\]")
-FOOT_RE = re.compile(r"^\[(\d+\.\d+\.\d+)\]:(\s*)(\S.*?)\s*$")
+# A release, or a preview of one: 0.12.0, or 0.12.0-preview.1 for the versions consumers try before it.
+VERSION = r"\d+\.\d+\.\d+(?:-preview\.[1-9]\d*)?"
+VER_RE = re.compile(rf"^## \[({VERSION})\] - \d{{4}}-\d{{2}}-\d{{2}}: \S.*$")
+VER_LOOSE = re.compile(rf"^## \[({VERSION})\]")
+FOOT_RE = re.compile(rf"^\[({VERSION})\]:(\s*)(\S.*?)\s*$")
 UNREL_FOOT_RE = re.compile(r"^\[[Uu]nreleased\]:(\s*)(\S.*?)\s*$")
 TAGS_RE = re.compile(r"<PackageTags>(.*?)</PackageTags>")
 
 def _ver(s: str) -> tuple[int, ...]:
-    return tuple(int(p) for p in s.split("."))
+    """The sort key of a version: a release comes after all its previews, and preview.10 after preview.9."""
+    release, _, preview = s.partition("-preview.")
+    return (*(int(p) for p in release.split(".")), 0 if preview else 1, int(preview or 0))
 
 def _order_issues(header_versions: list[str]) -> list[str]:
     out = []
@@ -185,7 +190,7 @@ FLOOR_RE = re.compile(r"TUnit (\d+\.\d+\.\d+) or later")
 # A README line that states requirements: the bold label anywhere, the plain label at the start of a line (after a
 # list or quote marker), or the TUnit minimum of the adapter.
 REQUIREMENTS_RE = re.compile(r"\*\*Requirements:\*\*|^\s*(?:[-*+>]\s+)*Requirements:")
-VERSION_RE = re.compile(r"<Version>(\d+)\.(\d+)\.\d+[^<]*</Version>")
+VERSION_RE = re.compile(r"<Version>(\d+)\.(\d+)\.\d+([^<]*)</Version>")
 VERSION_LINE_RE = re.compile(r"`(\d+\.\d+)\.x`")
 # An unconditional <TargetFrameworks> or <TargetFramework> element (a conditional one has an attribute, so no match;
 # commented-out elements are removed first).
@@ -301,13 +306,24 @@ def _family_issues(root: str, package: str) -> list[str]:
             for sibling in FAMILY if sibling != package and f"{sibling}.TUnit" not in text]
 
 
+def _latest_release_line(root: str) -> 'str | None':
+    """The X.Y of the newest release in CHANGELOG.md that is not a preview; None without one."""
+    path = os.path.join(root, "CHANGELOG.md")
+    found = [VER_LOOSE.match(line) for line in _read(path).splitlines()] if os.path.isfile(path) else []
+    releases = [m.group(1) for m in found if m and "-" not in m.group(1)]
+    return max(releases, key=_ver).rpartition(".")[0] if releases else None
+
+
 def _security_issues(root: str, package: str) -> list[str]:
     csproj = os.path.join(root, "src", f"{package}.TUnit", f"{package}.TUnit.csproj")
     version = VERSION_RE.search(_read(csproj)) if os.path.isfile(csproj) else None
     security = os.path.join(root, "SECURITY.md")
     if not version or not os.path.isfile(security):
         return []
-    current = f"{version.group(1)}.{version.group(2)}"
+    current, what = f"{version.group(1)}.{version.group(2)}", "the package version"
+    if version.group(3).strip().startswith("-"):
+        # A preview gets no support of its own: the table keeps naming the latest release.
+        current, what = _latest_release_line(root) or current, "the latest release"
     text = _read(security)
     _, found, section = text.partition("## Supported versions")
     rows = [line for line in section.splitlines() if line.startswith("|")][2:3] if found else []
@@ -315,7 +331,7 @@ def _security_issues(root: str, package: str) -> list[str]:
     if not first:
         return ["SECURITY.md: no supported-versions table with a `X.Y.x` first row"]
     if first.group(1) != current:
-        return [f"SECURITY.md: first supported version line is {first.group(1)}.x, the package version is {current}.x"]
+        return [f"SECURITY.md: first supported version line is {first.group(1)}.x, {what} is {current}.x"]
     return []
 
 

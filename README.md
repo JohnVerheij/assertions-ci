@@ -552,6 +552,19 @@ gh attestation verify LogAssertions.TUnit.0.13.0.nupkg --bundle LogAssertions.0.
 | `version` | (required) | The build job's `version` output |
 | `checksum` | (required) | The build job's `checksum` output |
 
+### Preview versions
+
+A package can publish a preview of its next version, so consumers try a feature before it is final:
+`0.12.0-preview.1`, then `-preview.2` and so on. It is released like any other version: both `<Version>` elements, a
+CHANGELOG section with a footer link, and a signed tag `v0.12.0-preview.1`. On GitHub it becomes a prerelease, and
+nuget.org offers it only to a project that names the version or asks for prereleases.
+
+- The family lint accepts only the suffix `-preview.N`, counted from 1.
+- The supported-versions table in SECURITY.md keeps naming the latest release.
+- The section of the final version describes the whole change, for a consumer that skipped the previews. The sections of
+  the previews stay.
+- A preview cannot be deleted from nuget.org, only unlisted, so it meets the same gates as a release.
+
 ### Repository setup for releases
 
 Besides the CI contract above:
