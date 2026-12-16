@@ -45,6 +45,9 @@ and no CS0121 ambiguity, also when the method has other optional parameters befo
   shorter form and silently drop an asserted field. C# ignores generic constraints when it compares
   signatures (CS0111), so of two shorter forms on different receiver types at most one is generic; the
   other takes the `IAssertionSource<T>` of its own type.
+  This needs earlier optional parameters that cannot hold a token. An `object?` or a type parameter can: the
+  priority then binds the token to that parameter, and the call runs without it. Such a parameter gets no default;
+  where a published method already gives it one, the caller names the token.
 - **Any other method:** only the token carries a default in a given overload. Another optional parameter
   is a separate, shorter overload (each token-last), never a second default that overlaps it.
 
