@@ -265,6 +265,13 @@ errors, so a regression in generated code fails the build; a runtime regression 
 | `Pr7793_ValueTypeAssertionResultTests.cs` | #7793: a `[GenerateAssertion]` method that returns `AssertionResult<T>` of a value type compiles, and awaiting it gives `T` | Compile time and runtime |
 | `Pr7805_AsyncDelegateNullabilityTests.cs` | #7805: a lambda or method group that returns `Task<T>` of a non-nullable `T`, passed to `Assert.That`, compiles without CS8619 or CS8621, and `IsNotNull` on a nullable result still gives a non-nullable value | Compile time and runtime |
 | `Pr7853_CompletesWithinTests.cs` | #7853: `CompletesWithin` on a `Task<T>`, or on a function returning one, gives the result; a canceled task or action is reported as canceled; a function that blocks past the limit fails, with a later fault as inner exception; a limit under a millisecond passes only finished work; the failure names the assertion; a passing call stops its timer | Compile time and runtime |
+| `Pr7956_QueuedPreWorkTests.cs` | #7956: the check behind `HasProperty(...)` and `ContainsKey(key).And.Value` still runs when the next assertion maps the value | Runtime |
+| `Pr7958_AndOrAcrossMappedContextTests.cs` | #7958: `.And` and `.Or` keep their meaning, the combined expectation and the awaited value when the next assertion maps the value | Runtime |
+| `Pr7984_MatchesModifiersTests.cs` | #7984: `IgnoringCase()` and `WithOptions(...)` apply on `Matches(...)` and `DoesNotMatch(...)` | Runtime |
+| `Pr8007_InnerAssertionsInMultipleTests.cs` | #8007: an assertion that runs other assertions sees their failures inside `Assert.Multiple()` | Runtime |
+| `Pr8015_EventsInsideATestTests.cs` | #8015: a test adds a handler to its own events from inside the test, and it runs for that test only | Runtime |
+| `Pr8076_AndOrIntoParseAndPropertyTests.cs` | #8076: `.And` and `.Or` keep their meaning before `WhenParsedInto<T>()` and `HasProperty(...)` | Runtime |
+| `Pr8080_WaitsForRereadsTests.cs` | #8080: `WaitsFor(...)` on a mapped value reads the source again on every attempt, and a failed conversion leaves no value for what follows `.Or` | Runtime |
 
 Not covered: #5652 (`FlowSuppressingHostedService` forwards disposal). The type is `internal` to `TUnit.AspNetCore.Core`,
 so only its own test project can reach it, and observing the fix through the public surface needs an ASP.NET Core

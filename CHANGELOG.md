@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **TUnit contract tests for #7956, #7958, #7984, #8007, #8015, #8076 and #8080**, on TUnit 1.95.0, the first release
+  with all of them. They pin the checks and the `.And`/`.Or` links that survive a mapped value, the modifiers of
+  `Matches(...)` and `DoesNotMatch(...)`, inner assertions inside `Assert.Multiple()`, events that a test subscribes to
+  from inside itself, and `WaitsFor(...)` on a mapped value. Each file fails on the last TUnit release without its fix.
+
 ### Changed
 
 - **CONVENTIONS.md template:** new section "Modifiers return the same assertion". A modifier changes its assertion
