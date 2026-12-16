@@ -323,7 +323,7 @@ def _security_issues(root: str, package: str) -> list[str]:
     current, what = f"{version.group(1)}.{version.group(2)}", "the package version"
     if version.group(3).strip().startswith("-"):
         # A preview gets no support of its own: the table keeps naming the latest release.
-        current, what = _latest_release_line(root) or current, "the latest release"
+        current, what = _latest_release_line(root) or current, "the latest release in CHANGELOG.md"
     text = _read(security)
     _, found, section = text.partition("## Supported versions")
     rows = [line for line in section.splitlines() if line.startswith("|")][2:3] if found else []

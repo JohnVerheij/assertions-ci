@@ -11,7 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Preview versions** (`0.12.0-preview.1`): the family lint accepts them in CHANGELOG.md, orders them below their
   release, and lets SECURITY.md keep naming the latest release as the supported version. The release workflow already
-  published them as prereleases. README, "Preview versions", describes the rules.
+  published them as prereleases. The dependency minimum gate compares a release with the release before it, not with a
+  preview, so its section also names the minimums a preview raised. README, "Preview versions", describes the rules.
 
 ## [1.11.0] - 2026-12-16: README samples with nullable on, two rules for assertion chains and tokens
 

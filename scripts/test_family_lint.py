@@ -429,7 +429,7 @@ class ReadmeFactsTests(_Base):
                "## [0.4.0] - 2026-05-01: x\n")
         self.assertEqual(self.repo(csproj=preview), [])
         self.assertEqual(self.repo(csproj=preview, security=SECURITY.replace("`0.4.x`", "`0.5.x`", 1)),
-                         ["SECURITY.md: first supported version line is 0.5.x, the latest release is 0.4.x"])
+                         ["SECURITY.md: first supported version line is 0.5.x, the latest release in CHANGELOG.md is 0.4.x"])
 
     def test_security_of_a_first_preview_names_its_own_line(self):
         preview = "<Project><PropertyGroup><Version>0.4.0-preview.1</Version></PropertyGroup></Project>"
