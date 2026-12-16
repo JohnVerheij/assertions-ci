@@ -484,11 +484,11 @@ jobs:
       - name: README code samples
         # Every C# sample in the READMEs compiles against the packed packages, the way a consumer would paste it:
         # scripts/readme_samples.py writes tests/.readme-samples/ from the smoke test project (its package
-        # references, the packed version, implicit usings on) with #line directives back to each README line. With
-        # readme-samples: enforce a failure fails the build. With report it is a warning: the first ten errors as
-        # annotations on their README lines (GitHub's limit per step), all of them in the job summary. A README code
-        # block that no fence closes fails the step in both modes (exit code 3 of the script): GitHub and nuget.org
-        # would render the rest of that README as code.
+        # references, the packed version, implicit usings and nullable on, a nullable warning as an error) with #line
+        # directives back to each README line. With readme-samples: enforce a failure fails the build. With report it
+        # is a warning: the first ten errors as annotations on their README lines (GitHub's limit per step), all of
+        # them in the job summary. A README code block that no fence closes fails the step in both modes (exit code 3
+        # of the script): GitHub and nuget.org would render the rest of that README as code.
         env:
           VERSION: ${{ steps.adapter.outputs.version }}
           FRAMEWORKS: ${{ steps.frameworks.outputs.smoke }}

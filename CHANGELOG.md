@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **README samples compile with nullable reference types on**, as a consumer's code does, and a nullable warning in a
+  sample is an error. The compiler turns nullable off in a generated file whatever the project says, so a sample that
+  dereferences a possible null passed until now. `#nullable disable` as the first line of a sample turns it off again.
+- **CONVENTIONS.md template:** the rule for optional parameters before a `CancellationToken` describes what the packages
+  do since JsonAssertions and SseAssertions 0.10.0. A generated assertion keeps the defaults of its full form and gets
+  shorter forms with a required token and `[OverloadResolutionPriority(-1)]`, so no call changes its meaning.
 - **CONVENTIONS.md template:** new section "Modifiers return the same assertion". A modifier changes its assertion
   and returns `this`; a new assertion on the same context loses the `.And`/`.Or` link in TUnit. Every package follows
   it already. A package repository takes the section with `family_sync.py --write`.

@@ -166,9 +166,10 @@ Besides the tests, `package-ci.yml` checks what a consumer gets:
 `scripts/readme_samples.py` turns every C# sample of the root README and the package READMEs (`src/*/README.md`)
 into a project, `tests/.readme-samples/` (generated, not committed), and the step builds it against the packed
 packages. The project takes the smoke test project's package references, with the packed version and their
-per-framework conditions (a dependency with a version per target framework keeps it), and turns implicit usings on,
-as in a consumer's project. `#line` directives map every sample line back to its README, so an error
-names the README line. With `readme-samples: enforce` the build fails. With `report` it is a warning: the first
+per-framework conditions (a dependency with a version per target framework keeps it), and turns implicit usings and
+nullable reference types on, as in a consumer's project. A nullable warning in a sample is an error, because it breaks
+the build of a consumer that treats warnings as errors. `#line` directives map every sample line back to its README, so
+an error names the README line. With `readme-samples: enforce` the build fails. With `report` it is a warning: the first
 ten errors as annotations on their README lines (GitHub shows ten per step) and all of them in the job summary. A code
 block that no fence closes fails the step in both modes.
 The compiler reports errors inside method bodies only once every declaration compiles, so fixing samples comes in
