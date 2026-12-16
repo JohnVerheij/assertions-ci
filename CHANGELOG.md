@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-12-16: README samples with nullable on, two rules for assertion chains and tokens
+
+Minor release. A package repository adopts it through Renovate's update of its pins and needs two things: every README
+sample compiles without a nullable warning (the samples of all nine packages do), and `family_sync.py --write` for the
+new text of CONVENTIONS.md.
+
 ### Added
 
 - **TUnit contract tests for #7956, #7958, #7984, #8007, #8015, #8076 and #8080**, on TUnit 1.95.0, the first release
@@ -21,7 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   dereferences a possible null passed until now. `#nullable disable` as the first line of a sample turns it off again.
 - **CONVENTIONS.md template:** the rule for optional parameters before a `CancellationToken` describes what the packages
   do since JsonAssertions and SseAssertions 0.10.0. A generated assertion keeps the defaults of its full form and gets
-  shorter forms with a required token and `[OverloadResolutionPriority(-1)]`, so no call changes its meaning.
+  shorter forms with a required token and `[OverloadResolutionPriority(-1)]`, so no call changes its meaning. An
+  optional parameter that can hold a token itself, such as `object?`, rules the shorter forms out.
 - **CONVENTIONS.md template:** new section "Modifiers return the same assertion". A modifier changes its assertion
   and returns `this`; a new assertion on the same context loses the `.And`/`.Or` link in TUnit. Every package follows
   it already. A package repository takes the section with `family_sync.py --write`.
@@ -398,6 +405,7 @@ Linux and the Codecov OIDC upload.
   required status checks.
 
 [unreleased]: https://github.com/JohnVerheij/assertions-ci/compare/v1.10.0...HEAD
+[1.11.0]: https://github.com/JohnVerheij/assertions-ci/compare/v1.10.0...v1.11.0
 [1.10.0]: https://github.com/JohnVerheij/assertions-ci/compare/v1.9.0...v1.10.0
 [1.9.0]: https://github.com/JohnVerheij/assertions-ci/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/JohnVerheij/assertions-ci/compare/v1.7.0...v1.8.0
