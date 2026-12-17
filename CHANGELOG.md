@@ -7,15 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.12.0] - 2026-12-17: preview versions in the family lint and the dependency minimums
+
+Minor release. A package repository adopts it through Renovate's update of its pins; nothing else is needed. It has to
+be on 1.12.0 before its first preview, and stay there: an older family lint rejects the preview's CHANGELOG heading.
+
 ### Added
 
 - **Preview versions** (`0.12.0-preview.1`): the family lint accepts them in CHANGELOG.md, orders them below their
   release, and lets SECURITY.md keep naming the latest release as the supported version. The release workflow already
   published them as prereleases. The dependency minimum gate compares a release with the release before it, not with a
   preview, so its section also names the minimums a preview raised. README, "Preview versions", describes the rules.
-- **TUnit contract tests for #8111 and #8118**, on TUnit 1.95.1, the first release with both. They pin that a delegate
-  that threw never passes on the default value it left, and that a failure keeps the exception as its inner exception, in
-  generated assertions too. Each file fails on TUnit 1.95.0.
+- **TUnit contract tests for #8111, #8118 and #8121**, on TUnit 1.95.2, the first release with all of them. They pin that
+  a delegate that threw never passes on the default value it left, that a failure keeps the exception as its inner
+  exception, in generated assertions too, and that a failure message shows a null value and an empty string. Each file
+  fails on the last TUnit release without its fix.
 
 ## [1.11.0] - 2026-12-16: README samples with nullable on, two rules for assertion chains and tokens
 
@@ -414,7 +420,8 @@ Linux and the Codecov OIDC upload.
 - **actionlint** and **script test** workflows; zizmor and CodeQL now run on every change, so all four can be
   required status checks.
 
-[unreleased]: https://github.com/JohnVerheij/assertions-ci/compare/v1.10.0...HEAD
+[unreleased]: https://github.com/JohnVerheij/assertions-ci/compare/v1.12.0...HEAD
+[1.12.0]: https://github.com/JohnVerheij/assertions-ci/compare/v1.11.0...v1.12.0
 [1.11.0]: https://github.com/JohnVerheij/assertions-ci/compare/v1.10.0...v1.11.0
 [1.10.0]: https://github.com/JohnVerheij/assertions-ci/compare/v1.9.0...v1.10.0
 [1.9.0]: https://github.com/JohnVerheij/assertions-ci/compare/v1.8.0...v1.9.0
