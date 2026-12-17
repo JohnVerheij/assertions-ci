@@ -273,6 +273,8 @@ errors, so a regression in generated code fails the build; a runtime regression 
 | `Pr8015_EventsInsideATestTests.cs` | #8015: a test adds a handler to its own events from inside the test, and it runs for that test only | Runtime |
 | `Pr8076_AndOrIntoParseAndPropertyTests.cs` | #8076: `.And` and `.Or` keep their meaning before `WhenParsedInto<T>()` and `HasProperty(...)` | Runtime |
 | `Pr8080_WaitsForRereadsTests.cs` | #8080: `WaitsFor(...)` on a mapped value reads the source again on every attempt, and a failed conversion leaves no value for what follows `.Or` | Runtime |
+| `Pr8111_ThrowingSourceTests.cs` | #8111: `IsBetween(...)`, string `IsEqualTo(...)` and `EqualsExact(...)` fail when the delegate threw, and `.And`/`.Or` chains keep the exception | Runtime |
+| `Pr8118_FailureKeepsTheExceptionTests.cs` | #8118: generated assertions, `ThrowsNothing()` and the synchronous `Assert.Throws(...)` keep the exception as inner exception, and `Assert.Throws<AssertionException>(...)` fails when nothing was thrown | Runtime |
 
 Not covered: #5652 (`FlowSuppressingHostedService` forwards disposal). The type is `internal` to `TUnit.AspNetCore.Core`,
 so only its own test project can reach it, and observing the fix through the public surface needs an ASP.NET Core

@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   release, and lets SECURITY.md keep naming the latest release as the supported version. The release workflow already
   published them as prereleases. The dependency minimum gate compares a release with the release before it, not with a
   preview, so its section also names the minimums a preview raised. README, "Preview versions", describes the rules.
+- **TUnit contract tests for #8111 and #8118**, on TUnit 1.95.1, the first release with both. They pin that a delegate
+  that threw never passes on the default value it left, and that a failure keeps the exception as its inner exception, in
+  generated assertions too. Each file fails on TUnit 1.95.0.
 
 ## [1.11.0] - 2026-12-16: README samples with nullable on, two rules for assertion chains and tokens
 
