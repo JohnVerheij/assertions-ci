@@ -436,6 +436,8 @@ class ReadmeFactsTests(_Base):
         self.assertEqual(self.repo(csproj=preview), [])
         _write(self.dir, "CHANGELOG.md", "## [Unreleased]\n\n## [0.4.0-preview.1] - 2026-06-02: x\n")
         self.assertEqual(self.repo(csproj=preview), [])
+        self.assertEqual(self.repo(csproj=preview, security=SECURITY.replace("`0.4.x`", "`0.3.x`", 1)),
+                         ["SECURITY.md: first supported version line is 0.3.x, the package version is 0.4.x"])
 
     def test_security_without_table_flagged(self):
         self.assertTrue(_matches(self.repo(security="# Security\n"), "no supported-versions table"))
