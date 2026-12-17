@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.12.0] - 2026-12-17: preview versions in the family lint and the dependency minimums
+## [1.12.0] - 2026-12-18: preview versions, and TUnit contract tests in every release
 
 Minor release. A package repository adopts it through Renovate's update of its pins; nothing else is needed. It has to
 be on 1.12.0 before its first preview, and stay there: an older family lint rejects the preview's CHANGELOG heading.
@@ -18,6 +18,10 @@ be on 1.12.0 before its first preview, and stay there: an older family lint reje
   release, and lets SECURITY.md keep naming the latest release as the supported version. The release workflow already
   published them as prereleases. The dependency minimum gate compares a release with the release before it, not with a
   preview, so its section also names the minimums a preview raised. README, "Preview versions", describes the rules.
+- **A release runs the TUnit contract tests** on the TUnit version of the package, before anything is published:
+  `package-ci.yml` with `release: true` has a second job for them. A release raises the minimum TUnit version for its
+  consumers; until now a regression in TUnit only stopped the TUnit update of this repository. A package on an older
+  version than the tests are pinned to skips them with a notice. No change in the package repositories.
 - **TUnit contract tests for #8111, #8118 and #8121**, on TUnit 1.95.2, the first release with all of them. They pin that
   a delegate that threw never passes on the default value it left, that a failure keeps the exception as its inner
   exception, in generated assertions too, and that a failure message shows a null value and an empty string. Each file

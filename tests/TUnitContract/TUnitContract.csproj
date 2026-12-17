@@ -21,4 +21,11 @@
     <PackageReference Include="TUnit.FsCheck" Version="1.95.2" />
   </ItemGroup>
 
+  <ItemGroup Condition="'$(TUnitVersion)' != ''">
+    <!-- The release build of a package (package-ci.yml) runs these tests on the TUnit version of that package. -->
+    <PackageReference Update="TUnit" Version="$(TUnitVersion)" />
+    <PackageReference Update="TUnit.Mocks" Version="$(TUnitVersion)" />
+    <PackageReference Update="TUnit.FsCheck" Version="$(TUnitVersion)" />
+  </ItemGroup>
+
 </Project>
