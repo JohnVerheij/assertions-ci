@@ -129,6 +129,14 @@ class VersionTests(unittest.TestCase):
         self.assertIsNone(gate.baseline_version(published, "0.0.1"))
         self.assertIsNone(gate.baseline_version([], "1.0.0"))
 
+    def test_baseline_of_a_release_is_never_a_preview(self):
+        published = ["0.8.0", "0.9.0-preview.1", "0.9.0-preview.2"]
+        self.assertEqual(gate.baseline_version(published, "0.9.0"), "0.8.0")
+        self.assertEqual(gate.baseline_version([*published, "0.9.0"], "0.9.0"), "0.9.0")
+        self.assertEqual(gate.baseline_version(published, "0.9.0-preview.1"), "0.9.0-preview.1")
+        self.assertEqual(gate.baseline_version(published, "0.9.0-preview.3"), "0.9.0-preview.2")
+        self.assertIsNone(gate.baseline_version(["0.9.0-preview.1"], "0.9.0"))
+
 
 class NuspecTests(unittest.TestCase):
     def test_parse_groups_and_ungrouped_dependencies(self):
@@ -513,6 +521,29 @@ class MainTests(unittest.TestCase):
             {("logassertions", "0.8.0"): nuspec("LogAssertions", "0.8.0", {"net10.0": {"A": "1.0.0"}}),
              ("logassertions.tunit", "0.8.0"): adapter("0.8.0", "1.85.0")},
         )
+
+    def publish_preview(self) -> None:
+        """Publishes 0.9.0-preview.1 of both packages, with the raised TUnit minimum of 0.9.0."""
+        for package in ("logassertions", "logassertions.tunit"):
+            self.nuget.versions[package].append("0.9.0-preview.1")
+        self.nuget.nuspecs["logassertions", "0.9.0-preview.1"] = nuspec("LogAssertions", "0.9.0-preview.1", {"net10.0": {"A": "1.0.0"}})
+        self.nuget.nuspecs["logassertions.tunit", "0.9.0-preview.1"] = adapter("0.9.0-preview.1", "1.90.2")
+
+    def test_a_raise_that_a_preview_already_had_is_enforced_on_the_release(self):
+        self.publish_preview()
+        code, out = self.run_main({"PACKAGE": "LogAssertions", "RELEASE": "true"})
+        self.assertEqual(code, 1)
+        self.assertIn("Dependency minimums raised since 0.8.0 that the CHANGELOG section of 0.9.0", out)
+
+    def test_a_next_preview_is_compared_with_the_preview_before_it(self):
+        self.publish_preview()
+        for name in os.listdir(self.artifacts):
+            os.remove(os.path.join(self.artifacts, name))
+        write_nupkg(self.artifacts, "LogAssertions.0.9.0-preview.2.nupkg", nuspec("LogAssertions", "0.9.0-preview.2", {"net10.0": {"A": "1.0.0"}}))
+        write_nupkg(self.artifacts, "LogAssertions.TUnit.0.9.0-preview.2.nupkg", adapter("0.9.0-preview.2", "1.90.2"))
+        self.write_changelog("## [0.9.0-preview.2] - 2026-12-07\n\n- Other.\n")
+        code, _ = self.run_main({"PACKAGE": "LogAssertions", "RELEASE": "true"})
+        self.assertEqual(code, 0)
 
     def write_changelog(self, text: str) -> None:
         with open(self.changelog, "w", encoding="utf-8") as handle:

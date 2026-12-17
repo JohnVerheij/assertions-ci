@@ -1,7 +1,8 @@
 """Release gate for dependency minimums.
 
 Compares the dependency minimums of each packed package with those of its baseline, the highest version on nuget.org
-that is not above the packed one: the version before it, or the version itself once it is published. A raised minimum
+that is not above the packed one: the version before it, or the version itself once it is published. Only a preview is
+compared with a preview; a release names every minimum raised since the release before it. A raised minimum
 reaches every consumer, so the CHANGELOG section of the version must say so: for each raised dependency, one entry of
 the section (a paragraph, also one wrapped over several lines, such as a list item; a heading; or a table row) names
 the dependency in code formatting and gives its new minimum, not as the old one after "from", for example
@@ -188,8 +189,11 @@ def read_packed(nupkg_path: str) -> Nuspec:
 
 
 def baseline_version(published: list[str], version: str) -> str | None:
-    """The highest published version that is not above the packed one: the version itself after its release."""
-    candidates = [candidate for candidate in published if version_key(candidate) <= version_key(version)]
+    """The highest published version that is not above the packed one: the version itself after its release. A release is
+    never compared with a preview: its CHANGELOG section is for a consumer that comes from the release before it."""
+    preview = "-" in normalize(version)
+    candidates = [candidate for candidate in published
+                  if version_key(candidate) <= version_key(version) and (preview or "-" not in normalize(candidate))]
     return max(candidates, key=version_key, default=None)
 
 
