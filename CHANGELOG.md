@@ -22,10 +22,10 @@ be on 1.12.0 before its first preview, and stay there: an older family lint reje
   `package-ci.yml` with `release: true` has a second job for them. A release raises the minimum TUnit version for its
   consumers; until now a regression in TUnit only stopped the TUnit update of this repository. A package on an older
   version than the tests are pinned to skips them with a notice. No change in the package repositories.
-- **TUnit contract tests for #8111, #8118 and #8121**, on TUnit 1.95.2, the first release with all of them. They pin that
-  a delegate that threw never passes on the default value it left, that a failure keeps the exception as its inner
-  exception, in generated assertions too, and that a failure message shows a null value and an empty string. Each file
-  fails on the last TUnit release without its fix.
+- **TUnit contract tests for #8111, #8118, #8121 and #8146**, on TUnit 1.95.4, the first release with all of them. They
+  pin that a delegate that threw never passes on the default value it left, that a failure keeps the exception as its
+  inner exception, in generated assertions too, that a failure message shows a null value and an empty string, and that
+  `IsIn` and `IsNotIn` list the items they compared. Each file fails on the last TUnit release without its fix.
 
 ## [1.11.0] - 2026-12-16: README samples with nullable on, two rules for assertion chains and tokens
 
