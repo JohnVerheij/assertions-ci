@@ -536,7 +536,9 @@ A repository without a core package passes `has-core: false` to both.
 A second job runs the [TUnit contract tests](#the-tunit-contract-tests) on the minimum TUnit version that the packed
 adapter declares, on `net10.0` and `net11.0`: that is the version consumers get. A release raises it, so a regression
 stops the release here. When the minimum is older than the version the tests are pinned to, they are skipped with a
-notice: that version does not have every fix yet.
+notice: that version does not have every fix yet. The adapter declares one inclusive minimum for every TUnit
+dependency in every target framework, as central package management gives it; anything else fails the release build
+before the contract job.
 
 ### What `package-publish` does
 

@@ -100,6 +100,21 @@ class TUnitContractTests(unittest.TestCase):
             self.assertEqual(1, gate.main([]))
         self.assertIn("::error::usage", stdout.getvalue())
 
+    def test_an_exclusive_or_missing_lower_bound_fails(self):
+        for declared in ("(1.95.3, )", "(1.95.3,2.0)", "(, 2.0)"):
+            with self.subTest(declared):
+                code, stdout, written = self.run_gate(self.write_nupkg({"TUnit.Assertions": declared}), {"TUnit": "1.95.4"})
+                self.assertEqual((1, ""), (code, written))
+                self.assertIn("has no inclusive lower bound", stdout)
+
+    def test_an_inclusive_lower_bound_counts_in_every_form(self):
+        nupkg = self.write_nupkg({"TUnit.Assertions": "[1.95.4, )", "TUnit.Core": "1.95.4", "TUnit.Engine": "[1.95.4,2.0)"})
+        self.assertEqual((0, "version=1.95.4\nrun=true\n"), self.run_gate(nupkg, {"TUnit": "1.95.4"})[0::2])
+
+    def test_package_ids_compare_without_case(self):
+        nupkg = self.write_nupkg({"tunit.assertions": "1.95.4", "TUNIT.Core": "1.95.4"})
+        self.assertEqual((0, "version=1.95.4\nrun=true\n"), self.run_gate(nupkg, {"tunit": "1.95.4"})[0::2])
+
     def test_different_pinned_versions_fail(self):
         nupkg = self.write_nupkg({"TUnit.Assertions": "1.95.4"})
         self.assertEqual(1, self.run_gate(nupkg, {"TUnit": "1.95.4", "TUnit.Mocks": "1.95.3"})[0])

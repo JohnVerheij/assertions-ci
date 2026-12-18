@@ -18,19 +18,32 @@ import sys
 import xml.etree.ElementTree as ET
 import zipfile
 
-from dependency_minimums import read_packed, version_key
+from dependency_minimums import local_name, minimum, version_key
 
 
 def is_tunit(package_id: str) -> bool:
-    return package_id.split(".")[0] == "TUnit"
+    """NuGet package IDs compare without case."""
+    return package_id.split(".")[0].lower() == "tunit"
 
 
 def tunit_minimum(nupkg_path: str) -> str:
-    """The one minimum version that the package declares for every TUnit dependency, in every target framework."""
-    declared = read_packed(nupkg_path).minimums
-    minimums = {version for (_, dependency), version in declared.items() if is_tunit(dependency)}
-    if len(minimums) != 1 or None in minimums:
-        found = ", ".join(sorted(str(version) for version in minimums)) or "none"
+    """The one inclusive minimum version that the package declares for every TUnit dependency, in every target
+    framework. An exclusive or missing lower bound has no version to test, so it is rejected."""
+    with zipfile.ZipFile(nupkg_path) as archive:
+        names = [name for name in archive.namelist() if "/" not in name and name.endswith(".nuspec")]
+        if len(names) != 1:
+            raise ValueError(f"{nupkg_path}: expected one .nuspec at the root, found {len(names)}")
+        root = ET.fromstring(archive.read(names[0]).decode("utf-8-sig"))
+    ranges = {element.get("version", "").strip() for element in root.iter()
+              if local_name(element.tag) == "dependency" and is_tunit(element.get("id", ""))}
+    minimums = set()
+    for declared in ranges:
+        lower = minimum(declared)
+        if lower is None or not (declared.startswith("[") or declared[0].isdigit()):
+            raise ValueError(f"{nupkg_path}: the TUnit range {declared!r} has no inclusive lower bound to test")
+        minimums.add(lower)
+    if len(minimums) != 1:
+        found = ", ".join(sorted(minimums)) or "none"
         raise ValueError(f"{nupkg_path}: expected one minimum version for all TUnit dependencies, found {found}")
     return minimums.pop()
 
