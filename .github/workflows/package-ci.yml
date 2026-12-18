@@ -9,7 +9,8 @@ name: Package CI
 #   tests/<Package>.TUnit.SmokeTest/    external consumer of the packed adapter, assembly Smoke.Consumer
 #   .config/codecoverage.settings.xml   coverage scope
 # With release: true it is also the build stage of a release: the same gates run on the exact packages that
-# ship. The build job never holds a credential; the Codecov upload runs in its own job.
+# ship, and the TUnit contract tests run on the minimum TUnit version that the packed adapter declares. The build job never holds a
+# credential; the Codecov upload runs in its own job.
 # See README.md for the caller contract.
 
 on:
@@ -75,6 +76,8 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       checksum: ${{ steps.release.outputs.checksum }}
+      tunit-version: ${{ steps.tunit.outputs.version }}
+      tunit-contract: ${{ steps.tunit.outputs.run }}
     env:
       PACKAGE: ${{ inputs.package }}
       DOTNET_NOLOGO: 'true'
@@ -108,7 +111,9 @@ jobs:
           repository: JohnVerheij/assertions-ci
           ref: ${{ job.workflow_sha }}
           path: .assertions-ci
-          sparse-checkout: scripts
+          sparse-checkout: |
+            scripts
+            tests/TUnitContract
           persist-credentials: false
 
       - name: Release version gate
@@ -392,6 +397,15 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "Adapter package: ${NUPKGS[0]} (version $VERSION)"
 
+      - name: TUnit minimum of the release
+        # What consumers get is the minimum TUnit version in the packed adapter, so the contract job runs on that one.
+        # A minimum older than the contract tests are pinned to skips them: it does not have every fix yet.
+        if: inputs.release
+        id: tunit
+        env:
+          NUPKG: ${{ steps.adapter.outputs.nupkg }}
+        run: python3 .assertions-ci/scripts/tunit_contract.py "$NUPKG" .assertions-ci/tests/TUnitContract/TUnitContract.csproj
+
       - name: Dependency minimum gate
         # scripts/dependency_minimums.py compares the dependency minimums of the packed packages with the highest
         # version on nuget.org that is not above the packed one. In a package version not yet on nuget.org, a raised
@@ -662,6 +676,46 @@ jobs:
           path: ${{ runner.temp }}/release
           retention-days: 14
           if-no-files-found: error
+
+  contract:
+    # A release raises the minimum TUnit version for its consumers, so the contract tests of this repository run on
+    # exactly that minimum first. A failure fails the release build, so nothing is published.
+    name: TUnit contract
+    needs: build
+    if: inputs.release && needs.build.outputs.tunit-contract == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      DOTNET_NOLOGO: 'true'
+      DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
+    steps:
+      - name: Checkout the contract tests
+        # Without the package repository: its central package management must not apply to the contract project.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: JohnVerheij/assertions-ci
+          ref: ${{ job.workflow_sha }}
+          path: assertions-ci
+          sparse-checkout: tests/TUnitContract
+          persist-credentials: false
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
+
+      - name: Build and run
+        working-directory: assertions-ci/tests/TUnitContract
+        env:
+          TUNIT_VERSION: ${{ needs.build.outputs.tunit-version }}
+        run: |
+          for FRAMEWORK in net10.0 net11.0; do
+            dotnet run --framework "$FRAMEWORK" --configuration Release -p:TUnitVersion="$TUNIT_VERSION"
+          done
 
   coverage:
     name: Upload coverage

@@ -11,7 +11,7 @@ build stage of a release, and a composite action for the publish stage.
 
 | Path | Purpose |
 | --- | --- |
-| `.github/workflows/package-ci.yml` | Reusable CI for one package repository: build, tests with coverage on each target framework, license gate, .NET release gate, pack, API compatibility suppression check, dependency minimum gate, NuGet package validation, XML documentation check, package-content check, smoke test against the packed package, README code samples, Native AOT gate. With `release: true`, the build stage of a release |
+| `.github/workflows/package-ci.yml` | Reusable CI for one package repository: build, tests with coverage on each target framework, license gate, .NET release gate, pack, API compatibility suppression check, dependency minimum gate, NuGet package validation, XML documentation check, package-content check, smoke test against the packed package, README code samples, Native AOT gate. With `release: true`, the build stage of a release, with the TUnit contract tests |
 | `.github/actions/package-publish/` | Composite action for the publish job of a package repository's `release.yml`: tag and checksum checks, attestations, NuGet push, GitHub release |
 | `.github/workflows/package-lint.yml` | Reusable family lint: CHANGELOG format, PackageTags, known British spellings, README facts, target frameworks, the shared files against the family templates, and typos with the family dictionary |
 | `.github/workflows/package-docs.yml` | Reusable documentation site: build, internal link check, docfx, GitHub Pages deployment |
@@ -244,8 +244,15 @@ The family templates keep both identical across the repositories.
 or depends on. It references `TUnit`, `TUnit.Mocks` and `TUnit.FsCheck` at one exact version, so Renovate proposes each
 new TUnit release as a pull request, and `tunit-contract.yml` shows on that pull request whether a fix has regressed.
 This repository's Renovate configuration puts `TUnit.Mocks` and `TUnit.FsCheck` in the TUnit group, so one pull request
-moves all three. The workflow runs on every pull request, so its two checks (`TUnit contract (net10.0)` and
-`TUnit contract (net11.0)`) can be required: Renovate then cannot merge a TUnit release that breaks the contract.
+moves all three.
+
+TUnit has its own tests for each of these fixes. These show that our packages can take a new TUnit release.
+
+The workflow runs on every pull request, so its two checks (`TUnit contract (net10.0)` and
+`TUnit contract (net11.0)`) can be required: Renovate then cannot merge a TUnit release that breaks the contract into
+this repository. A package takes a TUnit update on its own CI; its release build runs the contract tests on the TUnit
+minimum of the packed adapter before anything is published (see [Releasing](#releasing-package-ciyml--package-publish)).
+
 Run it locally with `dotnet run --project tests/TUnitContract -f net10.0` (or `net11.0`). The project treats warnings as
 errors, so a regression in generated code fails the build; a runtime regression fails the test run.
 
@@ -275,6 +282,8 @@ errors, so a regression in generated code fails the build; a runtime regression 
 | `Pr8080_WaitsForRereadsTests.cs` | #8080: `WaitsFor(...)` on a mapped value reads the source again on every attempt, and a failed conversion leaves no value for what follows `.Or` | Runtime |
 | `Pr8111_ThrowingSourceTests.cs` | #8111: `IsBetween(...)`, string `IsEqualTo(...)` and `EqualsExact(...)` fail when the delegate threw, and `.And`/`.Or` chains keep the exception | Runtime |
 | `Pr8118_FailureKeepsTheExceptionTests.cs` | #8118: generated assertions, `ThrowsNothing()` and the synchronous `Assert.Throws(...)` keep the exception as inner exception, and `Assert.Throws<AssertionException>(...)` fails when nothing was thrown | Runtime |
+| `Pr8121_NullAndEmptyInMessagesTests.cs` | #8121: a failure message says `null` for a null value and shows an empty string as `""`, also in a list of items | Runtime |
+| `Pr8146_IsInListsTheItemsTests.cs` | #8146: `IsIn(...)` and `IsNotIn(...)` list the items they compared, read a lazy sequence once and no further than `Contains` does, and give the result of `Contains` | Runtime |
 
 Not covered: #5652 (`FlowSuppressingHostedService` forwards disposal). The type is `internal` to `TUnit.AspNetCore.Core`,
 so only its own test project can reach it, and observing the fix through the public surface needs an ASP.NET Core
@@ -445,7 +454,7 @@ A release has two jobs in the package repository's own `release.yml`:
 
 1. **build**: `package-ci.yml` with `release: true`.
    - It runs every CI gate (tests, coverage, license gate, smoke test, Native AOT) on the exact packages that
-     ship.
+     ship, and the TUnit contract tests on the TUnit minimum of the packed adapter.
    - It adds the version gate, the release notes, and a CycloneDX SBOM and an OpenVEX document per package.
    - It uploads all of it with a `SHA256SUMS` file as the `release-packages` artifact.
    - The job can only read the repository, so build and test code never runs next to a publishing credential.
@@ -524,6 +533,13 @@ A repository without a core package passes `has-core: false` to both.
    - an OpenVEX document with no statements yet.
 4. **`SHA256SUMS`** over all release files. Its own hash is the `checksum` output.
 
+A second job runs the [TUnit contract tests](#the-tunit-contract-tests) on the minimum TUnit version that the packed
+adapter declares, on `net10.0` and `net11.0`: that is the version consumers get. A release raises it, so a regression
+stops the release here. When the minimum is older than the version the tests are pinned to, they are skipped with a
+notice: that version does not have every fix yet. The adapter declares one inclusive minimum for every TUnit
+dependency in every target framework, as central package management gives it; anything else fails the release build
+before the contract job.
+
 ### What `package-publish` does
 
 1. Checks that the tag is an annotated tag with a signature GitHub verifies, that it still points to the commit
@@ -562,6 +578,8 @@ CHANGELOG section with a footer link, and a signed tag `v0.12.0-preview.1`. On G
 nuget.org offers it only to a project that names the version or asks for prereleases.
 
 - The family lint accepts only the suffix `-preview.N`, counted from 1.
+- The package's assertions-ci pins are at 1.12.0 or later, and stay there: an older family lint rejects the CHANGELOG
+  heading of a preview.
 - The supported-versions table in SECURITY.md keeps naming the latest release. The lint takes that from CHANGELOG.md; it
   does not look at nuget.org.
 - The section of the final version describes the whole change, for a consumer that skipped the previews. The dependency
