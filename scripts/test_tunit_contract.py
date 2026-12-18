@@ -6,6 +6,7 @@ import io
 import os
 import tempfile
 import unittest
+import zipfile
 from contextlib import redirect_stdout
 from unittest import mock
 
@@ -20,22 +21,33 @@ class TUnitContractTests(unittest.TestCase):
         self._dir = tempfile.TemporaryDirectory()
         self.addCleanup(self._dir.cleanup)
 
-    def write(self, name: str, element: str, packages: dict[str, str]) -> str:
-        path = os.path.join(self._dir.name, name)
-        items = "".join(f'<{element} Include="{package}" Version="{version}" />' for package, version in packages.items())
+    def write_nupkg(self, minimums: dict[str, str], frameworks: tuple[str, ...] = ("net10.0", "net11.0")) -> str:
+        path = os.path.join(self._dir.name, "Demo.TUnit.1.0.0.nupkg")
+        dependencies = "".join(f'<dependency id="{package}" version="{version}" />'
+                               for package, version in minimums.items())
+        groups = "".join(f'<group targetFramework="{framework}">{dependencies}</group>'
+                         for framework in frameworks)
+        nuspec = (f'<package xmlns="http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd"><metadata><id>Demo.TUnit</id>'
+                  f'<version>1.0.0</version><dependencies>{groups}</dependencies></metadata></package>')
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("Demo.TUnit.nuspec", nuspec)
+        return path
+
+    def write_contract(self, packages: dict[str, str]) -> str:
+        path = os.path.join(self._dir.name, "TUnitContract.csproj")
+        items = "".join(f'<PackageReference Include="{package}" Version="{version}" />' for package, version in packages.items())
         with open(path, "w", encoding="utf-8") as handle:
             handle.write(f"<Project><ItemGroup>{items}</ItemGroup></Project>")
         return path
 
-    def run_gate(self, package: dict[str, str], pinned: dict[str, str]) -> tuple[int, str, str]:
-        props = self.write("Directory.Packages.props", "PackageVersion", package)
-        project = self.write("TUnitContract.csproj", "PackageReference", pinned)
+    def run_gate(self, nupkg: str, pinned: dict[str, str]) -> tuple[int, str, str]:
+        project = self.write_contract(pinned)
         output = os.path.join(self._dir.name, "output")
         if os.path.exists(output):
             os.remove(output)
         stdout = io.StringIO()
         with mock.patch.dict(os.environ, {"GITHUB_OUTPUT": output}), redirect_stdout(stdout):
-            code = gate.main([props, project])
+            code = gate.main([nupkg, project])
         written = ""
         if os.path.exists(output):
             with open(output, encoding="utf-8") as handle:
@@ -43,33 +55,54 @@ class TUnitContractTests(unittest.TestCase):
         return code, stdout.getvalue(), written
 
     def test_runs_on_the_pinned_version_and_on_a_newer_one(self):
-        for version in ("1.95.2", "1.95.10", "1.100.0", "2.0.0"):
+        for version in ("1.95.4", "1.95.10", "1.100.0", "2.0.0"):
             with self.subTest(version):
-                code, _, written = self.run_gate({"TUnit": version, "TUnit.Core": version}, {"TUnit": "1.95.2"})
+                nupkg = self.write_nupkg({"TUnit.Assertions": f"[{version}, )", "TUnit.Core": version})
+                code, _, written = self.run_gate(nupkg, {"TUnit": "1.95.4"})
                 self.assertEqual((0, f"version={version}\nrun=true\n"), (code, written))
 
-    def test_an_older_version_skips_with_a_notice(self):
-        code, stdout, written = self.run_gate({"TUnit": "1.95.0"}, {"TUnit": "1.95.2", "TUnit.Mocks": "1.95.2"})
-        self.assertEqual((0, "version=1.95.0\nrun=false\n"), (code, written))
-        self.assertIn("::notice::The TUnit contract tests need TUnit 1.95.2; this package is on 1.95.0", stdout)
+    def test_an_older_minimum_skips_with_a_notice(self):
+        nupkg = self.write_nupkg({"TUnit.Assertions": "1.95.3", "TUnit.Core": "1.95.3"})
+        code, stdout, written = self.run_gate(nupkg, {"TUnit": "1.95.4", "TUnit.Mocks": "1.95.4"})
+        self.assertEqual((0, "version=1.95.3\nrun=false\n"), (code, written))
+        self.assertIn("::notice::The TUnit contract tests need TUnit 1.95.4; the package requires 1.95.3", stdout)
 
-    def test_only_tunit_packages_count(self):
-        code, _, written = self.run_gate({"TUnit": "1.96.0", "TUnitExtras": "0.1.0", "Verify.TUnit": "31.0.0"}, {"TUnit": "1.95.2"})
+    def test_only_tunit_dependencies_count(self):
+        nupkg = self.write_nupkg({"TUnit.Assertions": "1.96.0", "TUnitExtras": "0.1.0", "Verify.TUnit": "31.0.0", "Demo": "1.0.0"})
+        code, _, written = self.run_gate(nupkg, {"TUnit": "1.95.4"})
         self.assertEqual((0, "version=1.96.0\nrun=true\n"), (code, written))
 
-    def test_different_or_missing_versions_fail(self):
-        for package in ({"TUnit": "1.95.2", "TUnit.Core": "1.95.1"}, {"Verify": "1.0.0"}):
-            with self.subTest(package):
-                code, stdout, written = self.run_gate(package, {"TUnit": "1.95.2"})
+    def test_different_or_missing_minimums_fail(self):
+        cases = [{"TUnit.Assertions": "1.95.4", "TUnit.Core": "1.95.3"}, {"Demo": "1.0.0"}, {"TUnit.Assertions": ""}]
+        for minimums in cases:
+            with self.subTest(minimums):
+                code, stdout, written = self.run_gate(self.write_nupkg(minimums), {"TUnit": "1.95.4"})
                 self.assertEqual((1, ""), (code, written))
-                self.assertIn("expected one version for all TUnit packages", stdout)
+                self.assertIn("::error::", stdout)
 
-    def test_a_missing_file_a_version_that_is_none_and_wrong_arguments_fail(self):
+    def test_a_different_minimum_per_framework_fails(self):
+        nupkg = self.write_nupkg({"TUnit.Assertions": "1.95.4"}, ("net10.0",))
+        with zipfile.ZipFile(nupkg, "w") as archive:
+            archive.writestr("Demo.TUnit.nuspec", '<package><metadata><id>Demo.TUnit</id><version>1.0.0</version><dependencies>'
+                             '<group targetFramework="net10.0"><dependency id="TUnit.Core" version="1.95.4" /></group>'
+                             '<group targetFramework="net11.0"><dependency id="TUnit.Core" version="1.96.0" /></group>'
+                             '</dependencies></metadata></package>')
+        self.assertEqual(1, self.run_gate(nupkg, {"TUnit": "1.95.4"})[0])
+
+    def test_a_missing_or_broken_package_and_wrong_arguments_fail(self):
+        broken = os.path.join(self._dir.name, "broken.nupkg")
+        with open(broken, "w", encoding="utf-8") as handle:
+            handle.write("not a zip")
+        project = self.write_contract({"TUnit": "1.95.4"})
         with redirect_stdout(io.StringIO()) as stdout:
-            self.assertEqual(1, gate.main(["missing.props", CONTRACT]))
+            self.assertEqual(1, gate.main(["missing.nupkg", project]))
+            self.assertEqual(1, gate.main([broken, project]))
             self.assertEqual(1, gate.main([]))
         self.assertIn("::error::usage", stdout.getvalue())
-        self.assertEqual(1, self.run_gate({"TUnit": "$(Version)"}, {"TUnit": "1.95.2"})[0])
+
+    def test_different_pinned_versions_fail(self):
+        nupkg = self.write_nupkg({"TUnit.Assertions": "1.95.4"})
+        self.assertEqual(1, self.run_gate(nupkg, {"TUnit": "1.95.4", "TUnit.Mocks": "1.95.3"})[0])
 
     def test_the_contract_project_has_one_version(self):
         self.assertRegex(gate.tunit_version(CONTRACT, "PackageReference"), r"^\d+\.\d+\.\d+$")

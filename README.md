@@ -250,8 +250,8 @@ TUnit has its own tests for each of these fixes. These show that our packages ca
 
 The workflow runs on every pull request, so its two checks (`TUnit contract (net10.0)` and
 `TUnit contract (net11.0)`) can be required: Renovate then cannot merge a TUnit release that breaks the contract into
-this repository. A package takes a TUnit update on its own CI; its release build runs the contract tests on its TUnit
-version before anything is published (see [Releasing](#releasing-package-ciyml--package-publish)).
+this repository. A package takes a TUnit update on its own CI; its release build runs the contract tests on the TUnit
+minimum of the packed adapter before anything is published (see [Releasing](#releasing-package-ciyml--package-publish)).
 
 Run it locally with `dotnet run --project tests/TUnitContract -f net10.0` (or `net11.0`). The project treats warnings as
 errors, so a regression in generated code fails the build; a runtime regression fails the test run.
@@ -454,7 +454,7 @@ A release has two jobs in the package repository's own `release.yml`:
 
 1. **build**: `package-ci.yml` with `release: true`.
    - It runs every CI gate (tests, coverage, license gate, smoke test, Native AOT) on the exact packages that
-     ship, and the TUnit contract tests on the TUnit version of the package.
+     ship, and the TUnit contract tests on the TUnit minimum of the packed adapter.
    - It adds the version gate, the release notes, and a CycloneDX SBOM and an OpenVEX document per package.
    - It uploads all of it with a `SHA256SUMS` file as the `release-packages` artifact.
    - The job can only read the repository, so build and test code never runs next to a publishing credential.
@@ -533,9 +533,9 @@ A repository without a core package passes `has-core: false` to both.
    - an OpenVEX document with no statements yet.
 4. **`SHA256SUMS`** over all release files. Its own hash is the `checksum` output.
 
-A second job runs the [TUnit contract tests](#the-tunit-contract-tests) on the TUnit version in the package's
-`Directory.Packages.props`, on `net10.0` and `net11.0`. A release raises the minimum TUnit version for its consumers, so
-a regression stops it here. When the package is on an older version than the tests are pinned to, they are skipped with a
+A second job runs the [TUnit contract tests](#the-tunit-contract-tests) on the minimum TUnit version that the packed
+adapter declares, on `net10.0` and `net11.0`: that is the version consumers get. A release raises it, so a regression
+stops the release here. When the minimum is older than the version the tests are pinned to, they are skipped with a
 notice: that version does not have every fix yet.
 
 ### What `package-publish` does
