@@ -423,7 +423,7 @@ jobs:
         # nuget.org at the version below, which Renovate updates in assertions-ci.
         env:
           # renovate: datasource=nuget depName=Meziantou.Framework.NuGetPackageValidation.Tool
-          NUGET_VALIDATION_VERSION: 2.0.21
+          NUGET_VALIDATION_VERSION: 2.0.28
           VERSION: ${{ steps.adapter.outputs.version }}
         run: |
           dotnet tool install Meziantou.Framework.NuGetPackageValidation.Tool \
