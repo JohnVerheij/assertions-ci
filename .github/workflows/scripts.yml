@@ -37,3 +37,35 @@ jobs:
           PYTHON="$RUNNER_TEMP/venv/bin/python"
           "$PYTHON" -m coverage run --branch --source=scripts --omit='scripts/test_*.py' -m unittest discover -s scripts -v
           "$PYTHON" -m coverage report --show-missing --fail-under=90
+
+  shell-script:
+    # target_frameworks.sh runs in the package CI on Linux, Windows and macOS, so its tests run with bash on each: GNU
+    # bash and tools on Linux, Git Bash on Windows, bash 3.2 with the BSD tools on macOS.
+    name: Test target_frameworks.sh (${{ matrix.system }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: Linux
+            runner: ubuntu-latest
+          - system: Windows
+            runner: windows-latest
+          - system: macOS
+            runner: macos-latest
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10   # Git Bash starts processes slowly: the tests take about 90 seconds on Windows
+    defaults:
+      run:
+        shell: bash   # Git Bash on Windows, as in the package CI
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run its tests
+        # python3 on Linux and macOS; on Windows python3 can be the Microsoft Store stub, so python there.
+        run: |
+          PYTHON=python3
+          if [ "$RUNNER_OS" = Windows ]; then PYTHON=python; fi
+          "$PYTHON" -m unittest -v scripts/test_target_frameworks.py
