@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **TUnit contract test for #8183**, on TUnit 1.95.9, the first release with it. It pins that the extension methods
+  generated for an `[AssertionExtension]` class carry the `Obsolete`, `EditorBrowsable`, `RequiresUnreferencedCode` and
+  `RequiresDynamicCode` attributes of the class or of the constructor they call, with their message, error flag,
+  diagnostic id and Url, and that a class marked obsolete as an error builds. It fails on TUnit 1.95.8.
+
 ## [1.12.0] - 2026-12-18: preview versions, and TUnit contract tests in every release
 
 Minor release. A package repository adopts it through Renovate's update of its pins; nothing else is needed. It has to

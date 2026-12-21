@@ -284,6 +284,7 @@ errors, so a regression in generated code fails the build; a runtime regression 
 | `Pr8118_FailureKeepsTheExceptionTests.cs` | #8118: generated assertions, `ThrowsNothing()` and the synchronous `Assert.Throws(...)` keep the exception as inner exception, and `Assert.Throws<AssertionException>(...)` fails when nothing was thrown | Runtime |
 | `Pr8121_NullAndEmptyInMessagesTests.cs` | #8121: a failure message says `null` for a null value and shows an empty string as `""`, also in a list of items | Runtime |
 | `Pr8146_IsInListsTheItemsTests.cs` | #8146: `IsIn(...)` and `IsNotIn(...)` list the items they compared, read a lazy sequence once and no further than `Contains` does, and give the result of `Contains` | Runtime |
+| `Pr8183_AssertionExtensionAttributesTests.cs` | #8183: the methods generated for an `[AssertionExtension]` class carry its `Obsolete`, `EditorBrowsable`, `RequiresUnreferencedCode` and `RequiresDynamicCode` attributes, or those of the constructor they call, and a class that is obsolete as an error builds | Compile time and runtime |
 
 Not covered: #5652 (`FlowSuppressingHostedService` forwards disposal). The type is `internal` to `TUnit.AspNetCore.Core`,
 so only its own test project can reach it, and observing the fix through the public surface needs an ASP.NET Core
