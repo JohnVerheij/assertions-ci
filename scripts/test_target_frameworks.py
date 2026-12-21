@@ -1,4 +1,4 @@
-"""Unit tests for target_frameworks.sh, run with bash against a stand-in dotnet.
+"""Unit tests for target_frameworks.sh, run with bash against a stand-in dotnet (Git Bash on Windows).
 
 Run with: python -m unittest discover -s scripts -v
 """
@@ -14,6 +14,12 @@ import unittest
 
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "target_frameworks.sh")
 
+# The bash on PATH, by its full path: on Windows a bare "bash" would start the one in the system folder first (WSL),
+# not Git Bash. Outside CI the tests skip without a usable bash; in CI (CI=true) they never skip, so a runner without
+# one fails instead of passing with nothing tested.
+BASH = shutil.which("bash")
+USABLE_BASH = BASH is not None and (sys.platform != "win32" or "\\git\\" in BASH.lower())
+
 # A stand-in for dotnet: --version prints the SDK version; msbuild <project> -getProperty:<name> prints the value
 # that the test wrote to <project>.<name>, with a carriage return when CRLF is set (as on Windows), and fails for a
 # project whose .fail file exists.
@@ -25,7 +31,7 @@ printf '%s%s\\n' "$VALUE" "${CRLF:+$'\\r'}"
 """
 
 
-@unittest.skipIf(sys.platform == "win32" or shutil.which("bash") is None, "needs bash and a POSIX file system")
+@unittest.skipUnless(USABLE_BASH or os.environ.get("CI") == "true", "needs bash: Git Bash on Windows")
 class TargetFrameworksTests(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.mkdtemp()
@@ -63,7 +69,7 @@ class TargetFrameworksTests(unittest.TestCase):
             env["HAS_CORE"] = has_core
         if crlf:
             env["CRLF"] = "1"
-        result = subprocess.run(["bash", SCRIPT], cwd=self.folder, env=env, capture_output=True, text=True, check=False)
+        result = subprocess.run([BASH, SCRIPT], cwd=self.folder, env=env, capture_output=True, text=True, check=False)
         written = ""
         if os.path.exists(output):
             with open(output, encoding="utf-8") as file:

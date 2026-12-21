@@ -671,6 +671,9 @@ jobs:
           persist-credentials: false
 
       - name: Checkout shared scripts
+        # As in the Linux job: job.workflow_sha is the commit of this reusable workflow, the version the caller pinned,
+        # not code from the pull request (github.workflow_sha would be the caller's commit, which this repository does
+        # not have).
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: JohnVerheij/assertions-ci
