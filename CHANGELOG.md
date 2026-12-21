@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.14.0] - 2026-12-21: the tests on Windows and macOS, and each job named with its system
+
+Minor release. A package repository adopts it through Renovate's update of its pins, with one change to its ruleset at
+that moment: just before merging the pin update, swap the required check `ci / Build, test & pack` for
+`ci / Build, test & pack (Linux)` and add `ci / Test (Windows)` and `ci / Test (macOS)` (see
+[Adopting 1.14.0](README.md#adopting-1140-in-a-package-repository)). No shared file changes, so `family_sync.py` has
+nothing to write. All nine package repositories pass the new jobs without a change.
+
 ### Added
 
 - **The tests on Windows and macOS.** `package-ci.yml` has a test job per system, `Test (Windows)` and
@@ -467,7 +475,8 @@ Linux and the Codecov OIDC upload.
 - **actionlint** and **script test** workflows; zizmor and CodeQL now run on every change, so all four can be
   required status checks.
 
-[unreleased]: https://github.com/JohnVerheij/assertions-ci/compare/v1.13.0...HEAD
+[unreleased]: https://github.com/JohnVerheij/assertions-ci/compare/v1.14.0...HEAD
+[1.14.0]: https://github.com/JohnVerheij/assertions-ci/compare/v1.13.0...v1.14.0
 [1.13.0]: https://github.com/JohnVerheij/assertions-ci/compare/v1.12.0...v1.13.0
 [1.12.0]: https://github.com/JohnVerheij/assertions-ci/compare/v1.11.0...v1.12.0
 [1.11.0]: https://github.com/JohnVerheij/assertions-ci/compare/v1.10.0...v1.11.0
