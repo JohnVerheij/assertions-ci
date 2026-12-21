@@ -458,6 +458,10 @@ the drift in its lint run. Run `family_sync.py --write` on that pull request's b
    two new checks are required from the start because Renovate merges on the required checks alone: a dependency
    update that breaks on Windows or macOS would otherwise merge, and show only when the next release fails.
 
+GitHub has fewer macOS runners than Linux ones. When many repositories run at once, as in a Renovate wave, a macOS job
+can wait, or fail without having started ("The job was not acquired by Runner of type hosted even after multiple
+attempts"). Such a failure says nothing about the code: re-run the failed job.
+
 ## Using `dependency-graph.yml`
 
 GitHub's dependency graph doesn't resolve centrally managed NuGet versions: the static parse of the csproj files
