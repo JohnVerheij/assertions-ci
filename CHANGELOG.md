@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.13.0] - 2026-12-21: a TUnit contract minimum, and the docs API link without a warning
+
+Minor release. A package repository adopts it through Renovate's update of its pins and needs one thing:
+`python3 .assertions-ci/scripts/family_sync.py --write` for the changed `docs/toc.yml`, because the family lint fails
+until the shared files match the templates. A release build now runs the TUnit contract tests whenever the package's
+TUnit minimum is 1.95.9 or later, not only when it is the newest TUnit release.
+
 ### Added
 
 - **TUnit contract test for #8183**, on TUnit 1.95.9, the first release with it. It pins that the extension methods
@@ -444,7 +451,8 @@ Linux and the Codecov OIDC upload.
 - **actionlint** and **script test** workflows; zizmor and CodeQL now run on every change, so all four can be
   required status checks.
 
-[unreleased]: https://github.com/JohnVerheij/assertions-ci/compare/v1.12.0...HEAD
+[unreleased]: https://github.com/JohnVerheij/assertions-ci/compare/v1.13.0...HEAD
+[1.13.0]: https://github.com/JohnVerheij/assertions-ci/compare/v1.12.0...v1.13.0
 [1.12.0]: https://github.com/JohnVerheij/assertions-ci/compare/v1.11.0...v1.12.0
 [1.11.0]: https://github.com/JohnVerheij/assertions-ci/compare/v1.10.0...v1.11.0
 [1.10.0]: https://github.com/JohnVerheij/assertions-ci/compare/v1.9.0...v1.10.0
