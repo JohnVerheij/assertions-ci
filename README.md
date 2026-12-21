@@ -453,14 +453,15 @@ the drift in its lint run. Run `family_sync.py --write` on that pull request's b
    the suites there for the first time.
 2. In the ruleset of `main`, just before merging the pull request that moves the pins to 1.14.0 (Renovate's digest
    pull request, or your own), swap the required check `ci / Build, test & pack` for `ci / Build, test & pack (Linux)`
-   and add `ci / Test (Windows)` and `ci / Test (macOS)`, then merge right away. Before the edit, that pull request
-   waits for a check that never reports; after it, every other open pull request does until it runs on 1.14.0. The
-   two new checks are required from the start because Renovate merges on the required checks alone: a dependency
-   update that breaks on Windows or macOS would otherwise merge, and show only when the next release fails.
-
-GitHub has fewer macOS runners than Linux ones. When many repositories run at once, as in a Renovate wave, a macOS job
-can wait, or fail without having started ("The job was not acquired by Runner of type hosted even after multiple
-attempts"). Such a failure says nothing about the code: re-run the failed job.
+   and add `ci / Test (Windows)`, then merge right away. Before the edit, that pull request waits for a check that
+   never reports; after it, every other open pull request does until it runs on 1.14.0. `ci / Test (Windows)` is
+   required from the start because Renovate merges on the required checks alone: a dependency update that breaks on
+   Windows would otherwise merge, and show only when the next release fails.
+3. Leave `ci / Test (macOS)` out of the required checks. GitHub has far fewer macOS runners than Linux and Windows
+   ones: a macOS job can wait a long time, or fail without having started ("The job was not acquired by Runner of type
+   hosted even after multiple attempts"), and a required one would hold every pull request until it runs. It still
+   runs on every pull request and on `main`, and a release waits for it, so a break on macOS shows before it ships.
+   A macOS job that failed without having started says nothing about the code: re-run it.
 
 ## Using `dependency-graph.yml`
 
