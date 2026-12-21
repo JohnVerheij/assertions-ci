@@ -11,6 +11,11 @@
     <!-- Pins the XML documentation fixes (#7687, #7692) and the generated-code header (#5796): the generated
          extension methods must compile without CS1591 and the XML file must inherit the documented summaries. -->
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <!-- The oldest TUnit release with every fix these tests cover. A package release runs them only when its TUnit
+         minimum is at least this version (scripts/tunit_contract.py). A new test file whose fix is in a newer release
+         raises it by hand to the first release with that fix: Renovate moves the PackageReference versions below to
+         the newest release and leaves this one alone. Keep it unconditional, tunit-contract.yml reads it. -->
+    <TUnitContractMinimum>1.95.9</TUnitContractMinimum>
   </PropertyGroup>
 
   <ItemGroup>

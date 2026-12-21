@@ -1,7 +1,8 @@
 name: TUnit contract
 
 # Runs tests/TUnitContract: one test per upstream TUnit fix we contributed. A Renovate pull request that bumps
-# the exact TUnit version in that project shows here whether a fix has regressed.
+# the exact TUnit version in that project shows here whether a fix has regressed. A second run on the project's
+# TUnitContractMinimum shows that every fix is in that release, as a package release assumes.
 # It runs on every pull request, without a paths filter, so it can be a required check: Renovate then cannot merge a
 # TUnit release that breaks the contract.
 on:
@@ -45,3 +46,20 @@ jobs:
         # The project is an executable (Microsoft.Testing.Platform); the build fails on any warning, so a compile-time
         # regression in generated code fails here, a runtime regression fails the test run.
         run: dotnet run --project tests/TUnitContract --framework ${{ matrix.framework }} --configuration Release
+
+      - name: Build and run on TUnitContractMinimum
+        # A package release runs these tests on its own TUnit minimum once that is at least TUnitContractMinimum
+        # (scripts/tunit_contract.py), so they must pass there too: a new test for a newer fix that does not raise the
+        # property fails here, not in a package release. MSBuild gives an empty value for a missing or conditional
+        # property, and an empty TUnitVersion would rerun the referenced version, so anything but a release fails.
+        working-directory: tests/TUnitContract
+        env:
+          DOTNET_NOLOGO: 'true'
+        run: |
+          MINIMUM="$(dotnet msbuild -getProperty:TUnitContractMinimum)"
+          if [[ ! "$MINIMUM" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::TUnitContractMinimum must be an unconditional release version, found '$MINIMUM'."
+            exit 1
+          fi
+          echo "The contract tests run on TUnit $MINIMUM."
+          dotnet run --framework ${{ matrix.framework }} --configuration Release -p:TUnitVersion="$MINIMUM"

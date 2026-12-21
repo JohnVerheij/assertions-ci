@@ -399,7 +399,7 @@ jobs:
 
       - name: TUnit minimum of the release
         # What consumers get is the minimum TUnit version in the packed adapter, so the contract job runs on that one.
-        # A minimum older than the contract tests are pinned to skips them: it does not have every fix yet.
+        # A minimum older than TUnitContractMinimum of the contract tests skips them: it does not have every fix yet.
         if: inputs.release
         id: tunit
         env:
