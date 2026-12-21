@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the property fails the release build and the script tests, and `tunit-contract.yml` also runs the tests on the
   property's release, so a new test whose fix is newer fails its pull request until the property is raised. No change
   in the package repositories.
+- **The API link of the docs site** (`docs/toc.yml`) points to the API page's source, `api/<Package>.yml`, instead of
+  the generated `api/<Package>.html`, so docfx checks it and builds without an `InvalidFileLink` warning. The site links
+  to the same page. A package repository takes it with `family_sync.py --write`.
 
 ## [1.12.0] - 2026-12-18: preview versions, and TUnit contract tests in every release
 

@@ -1,7 +1,7 @@
 - name: Home
   href: index.md
 - name: API
-  href: api/{{Package}}.html
+  href: api/{{Package}}.yml
 - name: CHANGELOG
   href: changelog.md
 - name: Conventions
