@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **The tests on Windows and macOS.** `package-ci.yml` has a test job per system, `Test (Windows)` and
+  `Test (macOS)`: each builds the repository and runs the core, adapter and snapshot suites on every target framework,
+  as the Linux job does, without coverage. Coverage, pack, the smoke test, the Native AOT gate and the release files
+  stay in the Linux job. A release build runs the two jobs as well, so a failure on either system stops the release.
+
+### Changed
+
+- **Every job of `package-ci.yml` names its system:** `Build, test & pack` is now `Build, test & pack (Linux)`, and
+  likewise `TUnit contract (Linux)` and `Upload coverage (Linux)`. A ruleset that requires `ci / Build, test & pack`
+  must require `ci / Build, test & pack (Linux)` instead, and the two new checks with it; see
+  [Adopting 1.14.0](README.md#adopting-1140-in-a-package-repository).
+- **The target frameworks** of the test projects are read by the shared script `scripts/target_frameworks.sh`, in the
+  Linux job and the new test jobs alike. It also takes the carriage return that `dotnet msbuild` prints on Windows.
+
 ## [1.13.0] - 2026-12-21: a TUnit contract minimum, and the docs API link without a warning
 
 Minor release. A package repository adopts it through Renovate's update of its pins and needs one thing:

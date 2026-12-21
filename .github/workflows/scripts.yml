@@ -37,3 +37,18 @@ jobs:
           PYTHON="$RUNNER_TEMP/venv/bin/python"
           "$PYTHON" -m coverage run --branch --source=scripts --omit='scripts/test_*.py' -m unittest discover -s scripts -v
           "$PYTHON" -m coverage report --show-missing --fail-under=90
+
+  shell-script:
+    # target_frameworks.sh runs in the package CI on Linux, Windows and macOS. Its tests run it with bash; on macOS that is
+    # bash 3.2 with the BSD tools, which the Linux job above does not cover.
+    name: Test target_frameworks.sh (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run its tests
+        run: python3 -m unittest -v scripts/test_target_frameworks.py

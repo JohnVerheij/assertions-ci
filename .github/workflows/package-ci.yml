@@ -68,7 +68,7 @@ permissions:
 
 jobs:
   build:
-    name: Build, test & pack
+    name: Build, test & pack (Linux)
     runs-on: ubuntu-latest
     timeout-minutes: 30   # every suite, the smoke test and the Native AOT gate run once per target framework
     permissions:
@@ -141,60 +141,12 @@ jobs:
           global-json-file: global.json
 
       - name: Target frameworks
-        # Each suite runs once per target framework of its project, read from the project itself, so a repository
-        # that adds a framework needs no workflow change. The global.json SDK brings only its own runtime; the
-        # others are installed in the next step. A single-framework repository runs as before.
+        # Each suite runs once per target framework of its project, read from the project itself (see the script). The
+        # global.json SDK brings only its own runtime; the others are installed in the next step.
         id: frameworks
         env:
           HAS_CORE: ${{ inputs.has-core }}
-        run: |
-          frameworks() {
-            local VALUE
-            if ! VALUE=$(dotnet msbuild "$1" -getProperty:TargetFrameworks); then
-              echo "::error::Could not read the target frameworks of $1: $VALUE" >&2
-              return 1
-            fi
-            if [ -z "$VALUE" ] && ! VALUE=$(dotnet msbuild "$1" -getProperty:TargetFramework); then
-              echo "::error::Could not read the target framework of $1: $VALUE" >&2
-              return 1
-            fi
-            VALUE=$(tr ';' ' ' <<< "$VALUE" | xargs)
-            if [ -z "$VALUE" ]; then
-              echo "::error::$1 declares no target framework" >&2
-              return 1
-            fi
-            echo "$VALUE"
-          }
-          CORE=""
-          if [ "$HAS_CORE" = true ]; then
-            CORE=$(frameworks "tests/${PACKAGE}.Tests/${PACKAGE}.Tests.csproj")
-          fi
-          ADAPTER=$(frameworks "tests/${PACKAGE}.TUnit.Tests/${PACKAGE}.TUnit.Tests.csproj")
-          SNAPSHOT=$(frameworks "tests/${PACKAGE}.TUnit.SnapshotTests/${PACKAGE}.TUnit.SnapshotTests.csproj")
-          SMOKE=$(frameworks "tests/${PACKAGE}.TUnit.SmokeTest/${PACKAGE}.TUnit.SmokeTest.csproj")
-          SDK_CHANNEL=$(dotnet --version | cut -d. -f1,2)
-          CHANNELS=""
-          for TFM in $CORE $ADAPTER $SNAPSHOT $SMOKE; do
-            if [[ ! "$TFM" =~ ^net([0-9]+\.[0-9]+)$ ]]; then
-              echo "::error::Unsupported target framework '$TFM' in a test project"
-              exit 1
-            fi
-            CHANNEL="${BASH_REMATCH[1]}"
-            if [ "$CHANNEL" != "$SDK_CHANNEL" ] && [[ " $CHANNELS " != *" $CHANNEL "* ]]; then
-              CHANNELS="$CHANNELS $CHANNEL"
-            fi
-          done
-          CHANNELS=$(xargs <<< "$CHANNELS")
-          {
-            echo "core=$CORE"
-            echo "adapter=$ADAPTER"
-            echo "snapshot=$SNAPSHOT"
-            echo "smoke=$SMOKE"
-            echo "runtimes<<RUNTIMES"
-            for CHANNEL in $CHANNELS; do echo "${CHANNEL}.x"; done
-            echo "RUNTIMES"
-          } >> "$GITHUB_OUTPUT"
-          echo "SDK $(dotnet --version); core: ${CORE:-none}; adapter: $ADAPTER; snapshot: $SNAPSHOT; smoke: $SMOKE; other runtimes: ${CHANNELS:-none}"
+        run: bash .assertions-ci/scripts/target_frameworks.sh
 
       - name: Setup .NET for the other target frameworks
         # The SDK of each other channel, for its runtime; global.json keeps selecting the pinned SDK.
@@ -229,7 +181,7 @@ jobs:
       - name: Test core suite (with coverage)
         # The core test project references only the core package, so a TUnit type leaking into the
         # core's public surface fails to compile here. The = form of --coverage-output-format avoids a
-        # documented MTP space-form mis-parse. Each framework writes its report under its own output folder
+        # documented MTP parsing bug of the space form. Each framework writes its report under its own output folder
         # (bin/Release/<tfm>/TestResults), and the merge step takes them all.
         if: inputs.has-core
         env:
@@ -677,10 +629,132 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
+  test:
+    # The suites again on Windows and macOS, where the packages run too: paths, line endings, links, file modes and
+    # owners differ there. Coverage, packing, the smoke test, the Native AOT gate and the release files stay in the
+    # Linux job; merged coverage reports would lose the union of the branches each system covers. A release build
+    # runs these jobs as well, so a failure on either system stops the release.
+    name: Test (${{ matrix.system }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: Windows
+            runner: windows-latest
+          - system: macOS
+            runner: macos-latest
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30   # every suite runs once per target framework
+    permissions:
+      contents: read   # checkout only
+    env:
+      PACKAGE: ${{ inputs.package }}
+      DOTNET_NOLOGO: 'true'
+      DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
+    defaults:
+      run:
+        shell: bash   # Git Bash on Windows, so that every step reads the same on the three systems
+
+    steps:
+      - name: Validate inputs
+        run: |
+          if [[ ! "$PACKAGE" =~ ^[A-Z][A-Za-z0-9]*Assertions$ ]]; then
+            echo "::error::Input 'package' must be a package name such as LogAssertions, got '$PACKAGE'"
+            exit 1
+          fi
+
+      - name: Checkout
+        # The whole history, as in the Linux job: a build on GitHub Actions maps source paths only with the .git folder.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Checkout shared scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: JohnVerheij/assertions-ci
+          ref: ${{ job.workflow_sha }}
+          path: .assertions-ci
+          sparse-checkout: scripts
+          persist-credentials: false
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Target frameworks
+        id: frameworks
+        env:
+          HAS_CORE: ${{ inputs.has-core }}
+        run: bash .assertions-ci/scripts/target_frameworks.sh
+
+      - name: Setup .NET for the other target frameworks
+        if: steps.frameworks.outputs.runtimes != ''
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: ${{ steps.frameworks.outputs.runtimes }}
+
+      - name: Restore
+        run: dotnet restore --locked-mode
+
+      - name: Build
+        run: dotnet build --configuration Release --no-restore
+
+      - name: Test core suite
+        if: inputs.has-core
+        env:
+          FRAMEWORKS: ${{ steps.frameworks.outputs.core }}
+        run: |
+          FAILED=""
+          for TFM in $FRAMEWORKS; do
+            echo "::group::Core suite on $TFM"
+            dotnet run --project "tests/${PACKAGE}.Tests/${PACKAGE}.Tests.csproj" \
+              --framework "$TFM" --configuration Release --no-build || FAILED="$FAILED $TFM"
+            echo "::endgroup::"
+          done
+          if [ -n "$FAILED" ]; then
+            echo "::error::Core suite failed on:$FAILED"
+            exit 1
+          fi
+
+      - name: Test adapter suite
+        env:
+          FRAMEWORKS: ${{ steps.frameworks.outputs.adapter }}
+        run: |
+          FAILED=""
+          for TFM in $FRAMEWORKS; do
+            echo "::group::Adapter suite on $TFM"
+            dotnet run --project "tests/${PACKAGE}.TUnit.Tests/${PACKAGE}.TUnit.Tests.csproj" \
+              --framework "$TFM" --configuration Release --no-build || FAILED="$FAILED $TFM"
+            echo "::endgroup::"
+          done
+          if [ -n "$FAILED" ]; then
+            echo "::error::Adapter suite failed on:$FAILED"
+            exit 1
+          fi
+
+      - name: Test snapshot suite
+        env:
+          FRAMEWORKS: ${{ steps.frameworks.outputs.snapshot }}
+        run: |
+          FAILED=""
+          for TFM in $FRAMEWORKS; do
+            echo "::group::Snapshot suite on $TFM"
+            dotnet run --project "tests/${PACKAGE}.TUnit.SnapshotTests/${PACKAGE}.TUnit.SnapshotTests.csproj" \
+              --framework "$TFM" --configuration Release --no-build || FAILED="$FAILED $TFM"
+            echo "::endgroup::"
+          done
+          if [ -n "$FAILED" ]; then
+            echo "::error::Snapshot suite failed on:$FAILED"
+            exit 1
+          fi
+
   contract:
     # A release raises the minimum TUnit version for its consumers, so the contract tests of this repository run on
     # exactly that minimum first. A failure fails the release build, so nothing is published.
-    name: TUnit contract
+    name: TUnit contract (Linux)
     needs: build
     if: inputs.release && needs.build.outputs.tunit-contract == 'true'
     runs-on: ubuntu-latest
@@ -718,7 +792,7 @@ jobs:
           done
 
   coverage:
-    name: Upload coverage
+    name: Upload coverage (Linux)
     needs: build
     # Its own job, so the OIDC token never sits next to build and test code. It also runs when the build failed
     # its coverage threshold, so the trend stays visible in Codecov.

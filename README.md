@@ -11,7 +11,7 @@ build stage of a release, and a composite action for the publish stage.
 
 | Path | Purpose |
 | --- | --- |
-| `.github/workflows/package-ci.yml` | Reusable CI for one package repository: build, tests with coverage on each target framework, license gate, .NET release gate, pack, API compatibility suppression check, dependency minimum gate, NuGet package validation, XML documentation check, package-content check, smoke test against the packed package, README code samples, Native AOT gate. With `release: true`, the build stage of a release, with the TUnit contract tests |
+| `.github/workflows/package-ci.yml` | Reusable CI for one package repository: build, tests with coverage on each target framework (Linux), the same tests on Windows and macOS, license gate, .NET release gate, pack, API compatibility suppression check, dependency minimum gate, NuGet package validation, XML documentation check, package-content check, smoke test against the packed package, README code samples, Native AOT gate. With `release: true`, the build stage of a release, with the TUnit contract tests |
 | `.github/actions/package-publish/` | Composite action for the publish job of a package repository's `release.yml`: tag and checksum checks, attestations, NuGet push, GitHub release |
 | `.github/workflows/package-lint.yml` | Reusable family lint: CHANGELOG format, PackageTags, known British spellings, README facts, target frameworks, the shared files against the family templates, and typos with the family dictionary |
 | `.github/workflows/package-docs.yml` | Reusable documentation site: build, internal link check, docfx, GitHub Pages deployment |
@@ -101,11 +101,26 @@ The workflow finds everything by convention:
 | `src/*/CompatibilitySuppressions.xml` | ApiCompat suppressions, committed; pack regenerates them, and a changed or new file fails the build |
 | `tests/ReadmeSamples.Prelude.cs` | Optional: what the README samples use without declaring it (see [README code samples](#readme-code-samples)) |
 
+### Jobs
+
+Each job names the system it runs on; a caller's job `ci` shows them as `ci / <job>`:
+
+| Job | Runs | What it does |
+| --- | --- | --- |
+| `Build, test & pack (Linux)` | always | Every gate below: the suites with coverage, pack, the smoke test, the Native AOT gate; with `release: true` also the release files |
+| `Test (Windows)`, `Test (macOS)` | always | Build, and the core, adapter and snapshot suites on every target framework, without coverage: paths, line endings, links, file modes and owners differ on these systems |
+| `TUnit contract (Linux)` | release builds | The [TUnit contract tests](#the-tunit-contract-tests) on the TUnit minimum of the packed adapter |
+| `Upload coverage (Linux)` | other builds | The coverage report to Codecov, with the only OIDC token |
+
+Coverage comes from the Linux job only: merging the reports of several systems would lose the union of the branches
+each one covers. A test that needs one system skips itself on the others.
+
 ### Target frameworks
 
 Each test project's frameworks come from the project itself (`TargetFrameworks`, or `TargetFramework`), read with
-`dotnet msbuild -getProperty`. The core, adapter and snapshot suites, the smoke test and the Native AOT gate run
-once per framework, and the coverage reports of all runs are merged before the thresholds apply. The SDK comes from
+`dotnet msbuild -getProperty` (`scripts/target_frameworks.sh`). The core, adapter and snapshot suites, the smoke test
+and the Native AOT gate run once per framework, and the coverage reports of all runs are merged before the thresholds
+apply. The three suites run once per framework on Windows and macOS too (see [Jobs](#jobs)). The SDK comes from
 `global.json`, so it must support the newest framework the projects target (the .NET 11 SDK for `net11.0`; the .NET
 10 SDK fails with `NETSDK1045`). For every other .NET version the projects target, the workflow installs that
 version's SDK for its runtime, and `global.json` keeps selecting the pinned one. So once `global.json` selects the
@@ -432,6 +447,17 @@ the drift in its lint run. Run `family_sync.py --write` on that pull request's b
    Roslyn component. A repository with a source generator or analyzer project (`<IsRoslynComponent>true</IsRoslynComponent>`,
    `netstandard2.0`) passes the lint from this version on.
 
+### Adopting 1.14.0 in a package repository
+
+1. Fix what fails on Windows or macOS first, on a branch whose `ci.yml` pins the 1.14.0 commit: the two new jobs run
+   the suites there for the first time.
+2. In the ruleset of `main`, just before merging the pull request that moves the pins to 1.14.0 (Renovate's digest
+   pull request, or your own), swap the required check `ci / Build, test & pack` for `ci / Build, test & pack (Linux)`
+   and add `ci / Test (Windows)` and `ci / Test (macOS)`, then merge right away. Before the edit, that pull request
+   waits for a check that never reports; after it, every other open pull request does until it runs on 1.14.0. The
+   two new checks are required from the start because Renovate merges on the required checks alone: a dependency
+   update that breaks on Windows or macOS would otherwise merge, and show only when the next release fails.
+
 ## Using `dependency-graph.yml`
 
 GitHub's dependency graph doesn't resolve centrally managed NuGet versions: the static parse of the csproj files
@@ -462,7 +488,8 @@ A release has two jobs in the package repository's own `release.yml`:
 
 1. **build**: `package-ci.yml` with `release: true`.
    - It runs every CI gate (tests, coverage, license gate, smoke test, Native AOT) on the exact packages that
-     ship, and the TUnit contract tests on the TUnit minimum of the packed adapter.
+     ship, the tests on Windows and macOS (`Test (Windows)`, `Test (macOS)`), and the TUnit contract tests on the
+     TUnit minimum of the packed adapter.
    - It adds the version gate, the release notes, and a CycloneDX SBOM and an OpenVEX document per package.
    - It uploads all of it with a `SHA256SUMS` file as the `release-packages` artifact.
    - The job can only read the repository, so build and test code never runs next to a publishing credential.
@@ -541,7 +568,8 @@ A repository without a core package passes `has-core: false` to both.
    - an OpenVEX document with no statements yet.
 4. **`SHA256SUMS`** over all release files. Its own hash is the `checksum` output.
 
-A second job runs the [TUnit contract tests](#the-tunit-contract-tests) on the minimum TUnit version that the packed
+The test jobs on Windows and macOS run in a release build too, and the publish job waits for them. Another job runs
+the [TUnit contract tests](#the-tunit-contract-tests) on the minimum TUnit version that the packed
 adapter declares, on `net10.0` and `net11.0`: that is the version consumers get. A release raises it, so a regression
 stops the release here. When the minimum is older than `TUnitContractMinimum` of the contract tests, they are skipped
 with a notice: that version does not have every fix yet. The adapter declares one inclusive minimum for every TUnit
