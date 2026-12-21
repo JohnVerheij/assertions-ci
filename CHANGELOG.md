@@ -11,7 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Minor release. A package repository adopts it through Renovate's update of its pins, with one change to its ruleset at
 that moment: just before merging the pin update, swap the required check `ci / Build, test & pack` for
-`ci / Build, test & pack (Linux)` and add `ci / Test (Windows)` and `ci / Test (macOS)` (see
+`ci / Build, test & pack (Linux)` and add `ci / Test (Windows)`. `ci / Test (macOS)` runs on every pull request and a
+release waits for it, but it is not required: GitHub's macOS runners are scarce, so it can wait long for one (see
 [Adopting 1.14.0](README.md#adopting-1140-in-a-package-repository)). No shared file changes, so `family_sync.py` has
 nothing to write. All nine package repositories pass the new jobs without a change.
 
@@ -26,7 +27,7 @@ nothing to write. All nine package repositories pass the new jobs without a chan
 
 - **Every job of `package-ci.yml` names its system:** `Build, test & pack` is now `Build, test & pack (Linux)`, and
   likewise `TUnit contract (Linux)` and `Upload coverage (Linux)`. A ruleset that requires `ci / Build, test & pack`
-  must require `ci / Build, test & pack (Linux)` instead, and the two new checks with it; see
+  must require `ci / Build, test & pack (Linux)` instead, and `ci / Test (Windows)` with it; see
   [Adopting 1.14.0](README.md#adopting-1140-in-a-package-repository).
 - **The target frameworks** of the test projects are read by the shared script `scripts/target_frameworks.sh`, in the
   Linux job and the new test jobs alike. It also takes the carriage return that `dotnet msbuild` prints on Windows.
