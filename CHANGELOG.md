@@ -14,6 +14,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `RequiresDynamicCode` attributes of the class or of the constructor they call, with their message, error flag,
   diagnostic id and Url, and that a class marked obsolete as an error builds. It fails on TUnit 1.95.8.
 
+### Fixed
+
+- **A release compares the TUnit minimum of the package with `TUnitContractMinimum`**, a new property of
+  `tests/TUnitContract/TUnitContract.csproj`: the oldest TUnit release with every fix the contract tests cover, now
+  1.95.9. It compared with the TUnit version the tests reference, which Renovate moves to the newest release, so a
+  package whose minimum had every fix but was not the newest release skipped the contract tests. A reference older than
+  the property fails the release build and the script tests, and `tunit-contract.yml` also runs the tests on the
+  property's release, so a new test whose fix is newer fails its pull request until the property is raised. No change
+  in the package repositories.
+
 ## [1.12.0] - 2026-12-18: preview versions, and TUnit contract tests in every release
 
 Minor release. A package repository adopts it through Renovate's update of its pins; nothing else is needed. It has to

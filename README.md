@@ -33,7 +33,7 @@ build stage of a release, and a composite action for the publish stage.
 | `.github/workflows/zizmor.yml` | Security audit of the workflows, including the rendered workflow templates (blocks on findings) |
 | `.github/workflows/codeql.yml` | CodeQL analysis of the workflows (`actions` language) |
 | `.github/workflows/scripts.yml` | Runs the script unit tests with coverage and fails below 90% line and branch coverage (coverage.py, hash-pinned in `scripts/requirements-ci.txt`) |
-| `.github/workflows/tunit-contract.yml`, `tests/TUnitContract/` | Builds and runs the TUnit contract tests on `net10.0` and `net11.0` for every pull request, every push to `main` and manual runs; one test file per upstream TUnit fix the family depends on (see [The TUnit contract tests](#the-tunit-contract-tests)) |
+| `.github/workflows/tunit-contract.yml`, `tests/TUnitContract/` | Builds and runs the TUnit contract tests on `net10.0` and `net11.0`, on the referenced TUnit version and on `TUnitContractMinimum`, for every pull request, every push to `main` and manual runs; one test file per upstream TUnit fix the family depends on (see [The TUnit contract tests](#the-tunit-contract-tests)) |
 | `.github/workflows/renovate-config.yml` | Validates the family preset, the repository template that extends it and this repository's Renovate configuration with Renovate's own validator (`--strict`; the preset and the template as repository configuration, `--no-global`) |
 | `.github/workflows/spelling.yml` | typos with the family dictionary on this repository, so a dictionary change is proven here first |
 | `.github/workflows/scorecard.yml` | OpenSSF Scorecard supply-chain analysis |
@@ -246,6 +246,12 @@ new TUnit release as a pull request, and `tunit-contract.yml` shows on that pull
 This repository's Renovate configuration puts `TUnit.Mocks` and `TUnit.FsCheck` in the TUnit group, so one pull request
 moves all three.
 
+`TUnitContractMinimum` in `TUnitContract.csproj` is the oldest TUnit release with every fix the tests cover. Renovate
+leaves it alone: a new test file for a newer fix raises it to the first release with that fix. A release build compares
+the TUnit minimum of the package with it, so a package that does not take every TUnit release still runs the tests.
+`tunit-contract.yml` runs the tests a second time on that release, so a test whose fix is newer fails its own pull
+request when the property was not raised.
+
 TUnit has its own tests for each of these fixes. These show that our packages can take a new TUnit release.
 
 The workflow runs on every pull request, so its two checks (`TUnit contract (net10.0)` and
@@ -253,8 +259,9 @@ The workflow runs on every pull request, so its two checks (`TUnit contract (net
 this repository. A package takes a TUnit update on its own CI; its release build runs the contract tests on the TUnit
 minimum of the packed adapter before anything is published (see [Releasing](#releasing-package-ciyml--package-publish)).
 
-Run it locally with `dotnet run --project tests/TUnitContract -f net10.0` (or `net11.0`). The project treats warnings as
-errors, so a regression in generated code fails the build; a runtime regression fails the test run.
+Run it locally with `dotnet run --project tests/TUnitContract -f net10.0` (or `net11.0`), and on the minimum with
+`-p:TUnitVersion=` followed by the value of `TUnitContractMinimum`. The project treats warnings as errors, so a
+regression in generated code fails the build; a runtime regression fails the test run.
 
 | Test file | Pins | How |
 | --- | --- | --- |
@@ -536,8 +543,8 @@ A repository without a core package passes `has-core: false` to both.
 
 A second job runs the [TUnit contract tests](#the-tunit-contract-tests) on the minimum TUnit version that the packed
 adapter declares, on `net10.0` and `net11.0`: that is the version consumers get. A release raises it, so a regression
-stops the release here. When the minimum is older than the version the tests are pinned to, they are skipped with a
-notice: that version does not have every fix yet. The adapter declares one inclusive minimum for every TUnit
+stops the release here. When the minimum is older than `TUnitContractMinimum` of the contract tests, they are skipped
+with a notice: that version does not have every fix yet. The adapter declares one inclusive minimum for every TUnit
 dependency in every target framework, as central package management gives it; anything else fails the release build
 before the contract job.
 
