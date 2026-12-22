@@ -575,8 +575,8 @@ jobs:
           checksum: ${{ needs.build.outputs.checksum }}
 ```
 
-A repository without a core package passes `has-core: false` to both, and one that leaves out the macOS job
-`test-macos: false`.
+A repository without a core package passes `has-core: false` to both `package-ci.yml` and `package-publish`. One that
+leaves out the macOS job passes `test-macos: false` to `package-ci.yml` only, here and in `ci.yml`.
 
 ### What the build job adds with `release: true`
 
