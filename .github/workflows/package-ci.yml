@@ -50,6 +50,11 @@ on:
         required: false
         type: string
         default: report
+      test-macos:
+        description: Whether the suites also run on macOS. False when a package has nothing that differs there; its release then waits for Linux and Windows only.
+        required: false
+        type: boolean
+        default: true
       release:
         description: Release build. Adds the version gate, release notes, a CycloneDX SBOM and an OpenVEX document per package, and uploads them with the packages and a SHA256SUMS file as the release-packages artifact. Skips the Codecov upload.
         required: false
@@ -634,17 +639,14 @@ jobs:
     # owners differ there. The coverage thresholds, packing, the smoke test, the Native AOT gate and the release files
     # stay in the Linux job. Outside a release, these jobs collect coverage too, for Codecov only: it adds the lines
     # that only one system runs to the Linux report. A release build runs these jobs as well, so a failure on either
-    # system stops the release.
+    # system stops the release. A package can leave macOS out with test-macos: false.
     name: Test (${{ matrix.system }})
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - system: Windows
-            runner: windows-latest
-          - system: macOS
-            runner: macos-latest
-    runs-on: ${{ matrix.runner }}
+        system: [Windows, macOS]
+        exclude: ${{ fromJSON(inputs.test-macos && '[]' || '[{"system":"macOS"}]') }}
+    runs-on: ${{ matrix.system == 'Windows' && 'windows-latest' || 'macos-latest' }}
     timeout-minutes: 30   # every suite runs once per target framework
     permissions:
       contents: read   # checkout only
@@ -855,21 +857,36 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Download coverage reports
-        # The Linux job's merged report and the reports of Windows and macOS; each absent when its job failed before
-        # the tests ran.
-        id: download
+      # Two downloads, so that a failure in one does not hold back the reports of the other.
+      - name: Download the Linux coverage report
+        # The merged report; absent when the build job failed before the tests ran.
+        id: linux
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: coverage-report*
-          path: ${{ runner.temp }}/coverage
+          name: coverage-report
+          path: ${{ runner.temp }}/coverage/linux
+
+      - name: Download the Windows and macOS coverage reports
+        # Absent when the job of a system failed before the tests ran, never got a runner, or was left out.
+        id: others
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: coverage-report-*
+          path: ${{ runner.temp }}/coverage/others
           merge-multiple: true
 
       - name: List coverage reports
         id: reports
-        if: steps.download.outcome == 'success'
+        env:
+          LINUX: ${{ steps.linux.outcome }}
+          OTHERS: ${{ steps.others.outcome }}
         run: |
+          mkdir -p "$RUNNER_TEMP/coverage"
+          # A failed download can leave a part of a report behind.
+          if [ "$LINUX" != "success" ]; then rm -rf "$RUNNER_TEMP/coverage/linux"; fi
+          if [ "$OTHERS" != "success" ]; then rm -rf "$RUNNER_TEMP/coverage/others"; fi
           FILES=$(find "$RUNNER_TEMP/coverage" -name '*.xml' | sort | paste -sd, -)
           echo "files=$FILES" >> "$GITHUB_OUTPUT"
           echo "Coverage reports: ${FILES:-none}"

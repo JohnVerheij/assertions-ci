@@ -80,6 +80,7 @@ jobs:
 | `expected-package-files` | empty | Newline-separated paths that must be in the adapter `.nupkg`, for example `build/SnapshotAssertions.TUnit.targets` |
 | `license-allowlist` | empty | Newline-separated `PackageId=license` entries accepted besides MIT, for example `Grpc.Core.Api=Apache-2.0`; use `PackageId=file` for a package that ships a license file |
 | `readme-samples` | `report` | What a README C# sample that does not compile does: `report` (a warning on its README line) or `enforce` (fails the build); see [README code samples](#readme-code-samples) |
+| `test-macos` | `true` | `false` leaves out `Test (macOS)`, for a package with nothing that differs on macOS; pass it in `ci.yml` and `release.yml` (see [Jobs](#jobs)) |
 | `release` | `false` | Release build; see [Releasing](#releasing-package-ciyml--package-publish) |
 
 ### Repository contract
@@ -108,7 +109,7 @@ Each job names the system it runs on; a caller's job `ci` shows them as `ci / <j
 | Job | Runs | What it does |
 | --- | --- | --- |
 | `Build, test & pack (Linux)` | always | Every gate below: the suites with coverage, pack, the smoke test, the Native AOT gate; with `release: true` also the release files |
-| `Test (Windows)`, `Test (macOS)` | always | Build, and the core, adapter and snapshot suites on every target framework, the core and adapter suites with coverage outside a release (for Codecov only): paths, line endings, links, file modes and owners differ on these systems |
+| `Test (Windows)`, `Test (macOS)` | always; macOS not with `test-macos: false` | Build, and the core, adapter and snapshot suites on every target framework, the core and adapter suites with coverage outside a release (for Codecov only): paths, line endings, links, file modes and owners differ on these systems |
 | `TUnit contract (Linux)` | release builds | The [TUnit contract tests](#the-tunit-contract-tests) on the TUnit minimum of the packed adapter |
 | `Upload coverage` | other builds | The coverage reports of the three systems to Codecov in one upload, with the only OIDC token; also when a test job failed or never got a runner, with the reports there are |
 
@@ -116,6 +117,10 @@ The coverage thresholds apply to the Linux job's merged report only. Windows and
 which merges the reports of one commit: a line that only one system runs (code for that system) counts as covered. A
 line with branches that each system covers only in part (such as `OperatingSystem.IsWindows() ? a : b`) can still show
 as partial. A test that needs one system skips itself on the others.
+
+macOS runners are scarce, and a release waits for `Test (macOS)`. A package can leave that job out with
+`test-macos: false`. Keep it for a package with code for macOS, or whose results can differ on ARM: the macOS runners
+are the only ARM machines here. Without it, a problem that only macOS has shows at the consumer.
 
 ### Target frameworks
 
@@ -471,6 +476,8 @@ Nothing to do: Renovate's update of the pins is enough. The upload job is now na
 `(Linux)`); the family's rulesets do not require it, but a ruleset that does must require the new name. Codecov then
 counts the code that only runs on Windows or macOS.
 
+A package that needs no macOS run can now pass `test-macos: false`, in `ci.yml` and `release.yml` (see [Jobs](#jobs)).
+
 ## Using `dependency-graph.yml`
 
 GitHub's dependency graph doesn't resolve centrally managed NuGet versions: the static parse of the csproj files
@@ -568,7 +575,8 @@ jobs:
           checksum: ${{ needs.build.outputs.checksum }}
 ```
 
-A repository without a core package passes `has-core: false` to both.
+A repository without a core package passes `has-core: false` to both, and one that leaves out the macOS job
+`test-macos: false`.
 
 ### What the build job adds with `release: true`
 
@@ -581,13 +589,13 @@ A repository without a core package passes `has-core: false` to both.
    - an OpenVEX document with no statements yet.
 4. **`SHA256SUMS`** over all release files. Its own hash is the `checksum` output.
 
-The test jobs on Windows and macOS run in a release build too, and the publish job waits for them. Another job runs
-the [TUnit contract tests](#the-tunit-contract-tests) on the minimum TUnit version that the packed
-adapter declares, on `net10.0` and `net11.0`: that is the version consumers get. A release raises it, so a regression
-stops the release here. When the minimum is older than `TUnitContractMinimum` of the contract tests, they are skipped
-with a notice: that version does not have every fix yet. The adapter declares one inclusive minimum for every TUnit
-dependency in every target framework, as central package management gives it; anything else fails the release build
-before the contract job.
+The test jobs on Windows and macOS (unless `test-macos: false`) run in a release build too, and the publish job waits
+for them. Another job runs the [TUnit contract tests](#the-tunit-contract-tests) on the minimum TUnit version that the
+packed adapter declares, on `net10.0` and `net11.0`: that is the version consumers get. A release raises it, so a
+regression stops the release here. When the minimum is older than `TUnitContractMinimum` of the contract tests, they
+are skipped with a notice: that version does not have every fix yet. The adapter declares one inclusive minimum for
+every TUnit dependency in every target framework, as central package management gives it; anything else fails the
+release build before the contract job.
 
 ### What `package-publish` does
 

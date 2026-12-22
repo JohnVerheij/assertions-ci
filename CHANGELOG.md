@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`test-macos: false`** in `package-ci.yml` leaves out `Test (macOS)`, for a package with nothing that differs on
+  macOS: its pull requests and releases then do not wait for a macOS runner. The default is `true`, so nothing changes
+  for a package that does not pass it.
+
 ### Changed
 
 - **Coverage from Windows and macOS.** `Test (Windows)` and `Test (macOS)` run the core and adapter suites with
@@ -14,8 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Codecov counts the code that only runs on Windows or macOS. The coverage thresholds still apply to the Linux report
   only, and a release build collects nothing on the two systems.
 - **`Upload coverage (Linux)` is now `Upload coverage`** and waits for the test jobs. It also runs when one of them
-  failed or never got a runner, and uploads the reports there are. A ruleset that requires the old name must require
-  the new one; the family's rulesets do not.
+  failed or never got a runner, or when a report could not be downloaded, and uploads the reports there are. A ruleset
+  that requires the old name must require the new one; the family's rulesets do not.
 
 ## [1.14.0] - 2026-12-21: the tests on Windows and macOS, and each job named with its system
 
