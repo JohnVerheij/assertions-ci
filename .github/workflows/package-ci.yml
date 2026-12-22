@@ -772,8 +772,10 @@ jobs:
 
       - name: Collect coverage reports
         # One file per suite and framework, named after both and the system, so that the upload job can take the
-        # reports of every system into one folder. Also after a failed suite, as the Linux job's report is.
+        # reports of every system into one folder. Also after a failed suite, as the Linux job's report is. For Codecov
+        # only, as the next step: an error here does not fail a job whose tests passed.
         if: ${{ !inputs.release && !cancelled() }}
+        continue-on-error: true
         env:
           SYSTEM: ${{ matrix.system }}
         run: |
