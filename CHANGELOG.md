@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Coverage from Windows and macOS.** `Test (Windows)` and `Test (macOS)` run the core and adapter suites with
+  coverage outside a release, and the upload job sends the reports of the three systems to Codecov in one upload, so
+  Codecov counts the code that only runs on Windows or macOS. The coverage thresholds still apply to the Linux report
+  only, and a release build collects nothing on the two systems.
+- **`Upload coverage (Linux)` is now `Upload coverage`** and waits for the test jobs. It also runs when one of them
+  failed or never got a runner, and uploads the reports there are. A ruleset that requires the old name must require
+  the new one; the family's rulesets do not.
+
 ## [1.14.0] - 2026-12-21: the tests on Windows and macOS, and each job named with its system
 
 Minor release. A package repository adopts it through Renovate's update of its pins, with one change to its ruleset at

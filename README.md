@@ -11,7 +11,7 @@ build stage of a release, and a composite action for the publish stage.
 
 | Path | Purpose |
 | --- | --- |
-| `.github/workflows/package-ci.yml` | Reusable CI for one package repository: build, tests with coverage on each target framework (Linux), the same tests on Windows and macOS, license gate, .NET release gate, pack, API compatibility suppression check, dependency minimum gate, NuGet package validation, XML documentation check, package-content check, smoke test against the packed package, README code samples, Native AOT gate. With `release: true`, the build stage of a release, with the TUnit contract tests |
+| `.github/workflows/package-ci.yml` | Reusable CI for one package repository: build, tests with coverage on each target framework (Linux), the same tests on Windows and macOS (with coverage for Codecov), license gate, .NET release gate, pack, API compatibility suppression check, dependency minimum gate, NuGet package validation, XML documentation check, package-content check, smoke test against the packed package, README code samples, Native AOT gate. With `release: true`, the build stage of a release, with the TUnit contract tests |
 | `.github/actions/package-publish/` | Composite action for the publish job of a package repository's `release.yml`: tag and checksum checks, attestations, NuGet push, GitHub release |
 | `.github/workflows/package-lint.yml` | Reusable family lint: CHANGELOG format, PackageTags, known British spellings, README facts, target frameworks, the shared files against the family templates, and typos with the family dictionary |
 | `.github/workflows/package-docs.yml` | Reusable documentation site: build, internal link check, docfx, GitHub Pages deployment |
@@ -108,12 +108,14 @@ Each job names the system it runs on; a caller's job `ci` shows them as `ci / <j
 | Job | Runs | What it does |
 | --- | --- | --- |
 | `Build, test & pack (Linux)` | always | Every gate below: the suites with coverage, pack, the smoke test, the Native AOT gate; with `release: true` also the release files |
-| `Test (Windows)`, `Test (macOS)` | always | Build, and the core, adapter and snapshot suites on every target framework, without coverage: paths, line endings, links, file modes and owners differ on these systems |
+| `Test (Windows)`, `Test (macOS)` | always | Build, and the core, adapter and snapshot suites on every target framework, the core and adapter suites with coverage outside a release (for Codecov only): paths, line endings, links, file modes and owners differ on these systems |
 | `TUnit contract (Linux)` | release builds | The [TUnit contract tests](#the-tunit-contract-tests) on the TUnit minimum of the packed adapter |
-| `Upload coverage (Linux)` | other builds | The coverage report to Codecov, with the only OIDC token |
+| `Upload coverage` | other builds | The coverage reports of the three systems to Codecov in one upload, with the only OIDC token; also when a test job failed or never got a runner, with the reports there are |
 
-Coverage comes from the Linux job only: merging the reports of several systems would lose the union of the branches
-each one covers. A test that needs one system skips itself on the others.
+The coverage thresholds apply to the Linux job's merged report only. Windows and macOS collect coverage too, for Codecov,
+which merges the reports of one commit: a line that only one system runs (code for that system) counts as covered. A
+line with branches that each system covers only in part (such as `OperatingSystem.IsWindows() ? a : b`) can still show
+as partial. A test that needs one system skips itself on the others.
 
 ### Target frameworks
 
@@ -159,7 +161,7 @@ The smoke test project references the adapter as
 `<PackageReference Include="<Package>.TUnit" Version="$(SmokePackageVersion)" />` with a `*-*` default for
 `SmokePackageVersion`, so CI tests exactly the version it just packed.
 
-The build job can only read the repository. The coverage report goes to Codecov from a separate job, the only
+The build job can only read the repository. The coverage reports go to Codecov from a separate job, the only
 one with an OIDC token, so build and test code never runs next to a credential. Codecov uses OIDC, so the
 repository needs no `CODECOV_TOKEN` secret.
 
@@ -462,6 +464,12 @@ the drift in its lint run. Run `family_sync.py --write` on that pull request's b
    hosted even after multiple attempts"), and a required one would hold every pull request until it runs. It still
    runs on every pull request and on `main`, and a release waits for it, so a break on macOS shows before it ships.
    A macOS job that failed without having started says nothing about the code: re-run it.
+
+### Adopting 1.15.0 in a package repository
+
+Nothing to do: Renovate's update of the pins is enough. The upload job is now named `Upload coverage` (without
+`(Linux)`); the family's rulesets do not require it, but a ruleset that does must require the new name. Codecov then
+counts the code that only runs on Windows or macOS.
 
 ## Using `dependency-graph.yml`
 
