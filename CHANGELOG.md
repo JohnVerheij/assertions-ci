@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.15.0] - 2026-12-22: coverage from Windows and macOS, and an optional macOS job
+
+Minor release. A package repository adopts it through Renovate's update of its pins and changes nothing else (see
+[Adopting 1.15.0](README.md#adopting-1150-in-a-package-repository)). One that comes from 1.13.0 or earlier still makes
+the ruleset change of 1.14.0 at that moment (see [Adopting 1.14.0](README.md#adopting-1140-in-a-package-repository)). No
+shared file changes, so `family_sync.py` has nothing to write.
+
 ### Added
 
 - **`test-macos: false`** in `package-ci.yml` leaves out `Test (macOS)`, for a package with nothing that differs on
@@ -492,7 +499,8 @@ Linux and the Codecov OIDC upload.
 - **actionlint** and **script test** workflows; zizmor and CodeQL now run on every change, so all four can be
   required status checks.
 
-[unreleased]: https://github.com/JohnVerheij/assertions-ci/compare/v1.14.0...HEAD
+[unreleased]: https://github.com/JohnVerheij/assertions-ci/compare/v1.15.0...HEAD
+[1.15.0]: https://github.com/JohnVerheij/assertions-ci/compare/v1.14.0...v1.15.0
 [1.14.0]: https://github.com/JohnVerheij/assertions-ci/compare/v1.13.0...v1.14.0
 [1.13.0]: https://github.com/JohnVerheij/assertions-ci/compare/v1.12.0...v1.13.0
 [1.12.0]: https://github.com/JohnVerheij/assertions-ci/compare/v1.11.0...v1.12.0
