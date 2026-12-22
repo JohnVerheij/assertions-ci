@@ -50,6 +50,11 @@ on:
         required: false
         type: string
         default: report
+      test-macos:
+        description: Whether the suites also run on macOS. False when a package has nothing that differs there; its release then waits for Linux and Windows only.
+        required: false
+        type: boolean
+        default: true
       release:
         description: Release build. Adds the version gate, release notes, a CycloneDX SBOM and an OpenVEX document per package, and uploads them with the packages and a SHA256SUMS file as the release-packages artifact. Skips the Codecov upload.
         required: false
@@ -631,24 +636,23 @@ jobs:
 
   test:
     # The suites again on Windows and macOS, where the packages run too: paths, line endings, links, file modes and
-    # owners differ there. Coverage, packing, the smoke test, the Native AOT gate and the release files stay in the
-    # Linux job; merged coverage reports would lose the union of the branches each system covers. A release build
-    # runs these jobs as well, so a failure on either system stops the release.
+    # owners differ there. The coverage thresholds, packing, the smoke test, the Native AOT gate and the release files
+    # stay in the Linux job. Outside a release, these jobs collect coverage too, for Codecov only: it adds the lines
+    # that only one system runs to the Linux report. A release build runs these jobs as well, so a failure on either
+    # system stops the release. A package can leave macOS out with test-macos: false.
     name: Test (${{ matrix.system }})
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - system: Windows
-            runner: windows-latest
-          - system: macOS
-            runner: macos-latest
-    runs-on: ${{ matrix.runner }}
+        system: [Windows, macOS]
+        exclude: ${{ fromJSON(inputs.test-macos && '[]' || '[{"system":"macOS"}]') }}
+    runs-on: ${{ matrix.system == 'Windows' && 'windows-latest' || 'macos-latest' }}
     timeout-minutes: 30   # every suite runs once per target framework
     permissions:
       contents: read   # checkout only
     env:
       PACKAGE: ${{ inputs.package }}
+      RELEASE: ${{ inputs.release }}
       DOTNET_NOLOGO: 'true'
       DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
     defaults:
@@ -706,15 +710,21 @@ jobs:
         run: dotnet build --configuration Release --no-restore
 
       - name: Test core suite
+        # With coverage outside a release, with the settings and the output of the Linux job.
         if: inputs.has-core
         env:
           FRAMEWORKS: ${{ steps.frameworks.outputs.core }}
         run: |
+          COVERAGE=()
+          if [ "$RELEASE" != "true" ]; then
+            COVERAGE=(-- --coverage --coverage-settings .config/codecoverage.settings.xml \
+              --coverage-output coverage.cobertura.xml --coverage-output-format=cobertura)
+          fi
           FAILED=""
           for TFM in $FRAMEWORKS; do
             echo "::group::Core suite on $TFM"
             dotnet run --project "tests/${PACKAGE}.Tests/${PACKAGE}.Tests.csproj" \
-              --framework "$TFM" --configuration Release --no-build || FAILED="$FAILED $TFM"
+              --framework "$TFM" --configuration Release --no-build "${COVERAGE[@]}" || FAILED="$FAILED $TFM"
             echo "::endgroup::"
           done
           if [ -n "$FAILED" ]; then
@@ -723,14 +733,20 @@ jobs:
           fi
 
       - name: Test adapter suite
+        # With coverage outside a release, as the core suite.
         env:
           FRAMEWORKS: ${{ steps.frameworks.outputs.adapter }}
         run: |
+          COVERAGE=()
+          if [ "$RELEASE" != "true" ]; then
+            COVERAGE=(-- --coverage --coverage-settings .config/codecoverage.settings.xml \
+              --coverage-output coverage.cobertura.xml --coverage-output-format=cobertura)
+          fi
           FAILED=""
           for TFM in $FRAMEWORKS; do
             echo "::group::Adapter suite on $TFM"
             dotnet run --project "tests/${PACKAGE}.TUnit.Tests/${PACKAGE}.TUnit.Tests.csproj" \
-              --framework "$TFM" --configuration Release --no-build || FAILED="$FAILED $TFM"
+              --framework "$TFM" --configuration Release --no-build "${COVERAGE[@]}" || FAILED="$FAILED $TFM"
             echo "::endgroup::"
           done
           if [ -n "$FAILED" ]; then
@@ -753,6 +769,37 @@ jobs:
             echo "::error::Snapshot suite failed on:$FAILED"
             exit 1
           fi
+
+      - name: Collect coverage reports
+        # One file per suite and framework, named after both and the system, so that the upload job can take the
+        # reports of every system into one folder. Also after a failed suite, as the Linux job's report is. For Codecov
+        # only, as the next step: an error here does not fail a job whose tests passed.
+        if: ${{ !inputs.release && !cancelled() }}
+        continue-on-error: true
+        env:
+          SYSTEM: ${{ matrix.system }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/coverage"
+          COUNT=0
+          while IFS= read -r REPORT; do
+            # tests/<project>/bin/Release/<framework>/TestResults/coverage.cobertura.xml
+            PROJECT=$(echo "$REPORT" | cut -d/ -f2)
+            TFM=$(echo "$REPORT" | cut -d/ -f5)
+            cp "$REPORT" "$RUNNER_TEMP/coverage/${SYSTEM}-${PROJECT}-${TFM}.cobertura.xml"
+            COUNT=$((COUNT + 1))
+          done < <(find tests -path '*/TestResults/coverage.cobertura.xml' | sort)
+          echo "Collected $COUNT coverage report(s) on $SYSTEM"
+
+      - name: Upload coverage reports
+        # For Codecov only: an error of the artifact store does not fail a job whose tests passed.
+        if: ${{ !inputs.release && !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-report-${{ matrix.system }}
+          path: ${{ runner.temp }}/coverage
+          retention-days: 7
+          if-no-files-found: ignore
 
   contract:
     # A release raises the minimum TUnit version for its consumers, so the contract tests of this repository run on
@@ -795,10 +842,11 @@ jobs:
           done
 
   coverage:
-    name: Upload coverage (Linux)
-    needs: build
+    name: Upload coverage
+    needs: [build, test]
     # Its own job, so the OIDC token never sits next to build and test code. It also runs when the build failed
-    # its coverage threshold, so the trend stays visible in Codecov.
+    # its coverage threshold, so the trend stays visible in Codecov, and when a test job failed or never got a runner
+    # (macOS runners are scarce): then it uploads the reports there are.
     if: ${{ !inputs.release && !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -813,19 +861,58 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Download coverage report
-        id: download
-        continue-on-error: true   # absent when the build failed before the tests ran
+      # One download per system, so that a failure in one does not hold back the reports of the others.
+      - name: Download the Linux coverage report
+        # The merged report; absent when the build job failed before the tests ran.
+        id: linux
+        continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: coverage-report
-          path: ${{ runner.temp }}/coverage
+          path: ${{ runner.temp }}/coverage/linux
+
+      - name: Download the Windows coverage reports
+        # A pattern, as a missing artifact is no error then: the test job may have failed before its tests ran.
+        id: windows
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: coverage-report-Windows
+          path: ${{ runner.temp }}/coverage/windows
+          merge-multiple: true
+
+      - name: Download the macOS coverage reports
+        # Also missing when the test job never got a runner, or when the package leaves macOS out.
+        id: macos
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: coverage-report-macOS
+          path: ${{ runner.temp }}/coverage/macos
+          merge-multiple: true
+
+      - name: List coverage reports
+        id: reports
+        env:
+          LINUX: ${{ steps.linux.outcome }}
+          WINDOWS: ${{ steps.windows.outcome }}
+          MACOS: ${{ steps.macos.outcome }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/coverage"
+          # A failed download can leave a part of a report behind.
+          if [ "$LINUX" != "success" ]; then rm -rf "$RUNNER_TEMP/coverage/linux"; fi
+          if [ "$WINDOWS" != "success" ]; then rm -rf "$RUNNER_TEMP/coverage/windows"; fi
+          if [ "$MACOS" != "success" ]; then rm -rf "$RUNNER_TEMP/coverage/macos"; fi
+          FILES=$(find "$RUNNER_TEMP/coverage" -name '*.xml' | sort | paste -sd, -)
+          echo "files=$FILES" >> "$GITHUB_OUTPUT"
+          echo "Coverage reports: ${FILES:-none}"
 
       - name: Upload coverage to Codecov
-        if: steps.download.outcome == 'success'
+        # One upload, so Codecov merges the reports of the three systems: a line that one system runs counts.
+        if: steps.reports.outputs.files != ''
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
-          files: ${{ runner.temp }}/coverage/coverage.cobertura.xml
+          files: ${{ steps.reports.outputs.files }}
           use_oidc: true
           fail_ci_if_error: false
           verbose: false
