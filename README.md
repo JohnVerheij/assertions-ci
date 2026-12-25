@@ -78,7 +78,7 @@ jobs:
 | `has-core` | `true` | `false` when the repository ships only the adapter package (no framework-agnostic core) |
 | `line-threshold` | `0.90` | Minimum merged line coverage |
 | `branch-threshold` | `0.90` | Minimum merged branch coverage |
-| `expected-package-files` | empty | Newline-separated paths that must be in the adapter `.nupkg`, for example `build/SnapshotAssertions.TUnit.targets` |
+| `expected-package-files` | empty | Newline-separated paths that must be in one of the packed packages, for example `build/SnapshotAssertions.TUnit.targets`, or an analyzer such as `analyzers/dotnet/cs/TracingAssertions.Analyzers.dll` |
 | `license-allowlist` | empty | Newline-separated `PackageId=license` entries accepted besides MIT, for example `Grpc.Core.Api=Apache-2.0`; use `PackageId=file` for a package that ships a license file |
 | `readme-samples` | `report` | What a README C# sample that does not compile does: `report` (a warning on its README line) or `enforce` (fails the build); see [README code samples](#readme-code-samples) |
 | `test-macos-arm64` | `false` | `true` adds `Test (macOS ARM64)`, for a package with code for macOS, or whose results can differ there (see [Jobs](#jobs)) |

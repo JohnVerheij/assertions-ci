@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The jobs name their system and processor**: `Build, test & pack (Linux x64)`, `Test (Windows x64)`,
   `Test (macOS ARM64)`, `Test (Linux ARM64)` and `TUnit contract (Linux x64)`. A ruleset that requires the old names must
   require the new ones. The test jobs of this repository are renamed in the same way.
+- **`expected-package-files`** looks in every packed package, where it looked in the adapter package only. A package whose
+  analyzers are in its core package can now have them checked too.
 - **The version gate of a release** reads `<Version>` as a property only: one inside a `PackageReference` no longer counts,
   and a project file with the XML namespace of MSBuild is read too.
 - **`scripts/nuget_validation.py`** replaces `nuget_validation_report.py`: it runs the tool itself instead of reading
