@@ -287,6 +287,13 @@ class VersionTests(_Base):
     def test_a_project_without_a_version_flagged(self):
         self.assertEqual(self.repo("1.1.0", None), ["src: the projects differ in <Version>: 1.1.0 in P0.csproj; none in P1.csproj"])
 
+    def test_a_project_with_two_versions_flagged(self):
+        project = "<Project><PropertyGroup><Version>1.1.0</Version><Version>1.0.0</Version></PropertyGroup></Project>"
+        for name in ("P1", "P2"):
+            _write(self.dir, f"src/{name}/{name}.csproj", project)
+        self.assertEqual(self.repo("1.1.0"), ["src: P1.csproj has more than one <Version>: 1.1.0, 1.0.0",
+                                              "src: P2.csproj has more than one <Version>: 1.1.0, 1.0.0"])
+
     def test_a_version_in_a_comment_does_not_count(self):
         _write(self.dir, "src/P2/P2.csproj", "<Project><!-- <Version>1.0.0</Version> --><PropertyGroup><Version> 1.1.0 </Version></PropertyGroup></Project>")
         self.assertEqual(self.repo("1.1.0", "1.1.0"), [])
@@ -328,6 +335,77 @@ class VersionTests(_Base):
     def test_a_repository_without_projects_or_versions_is_fine(self):
         self.assertEqual(self.repo(), [])
         self.assertEqual(self.repo(None, None), [])
+
+
+CI = """name: CI
+jobs:
+  other:
+    runs-on: ubuntu-latest
+    with:
+      package: Unrelated
+  ci:
+    # The gates.
+    uses: JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@{sha} # v1.2.3
+    with:
+      package: GrpcAssertions
+      expected-package-files: |
+        build/A.targets
+        buildTransitive/A.targets
+      readme-samples: enforce
+
+      test-macos-arm64: true   # own code for macOS
+    permissions:
+      contents: read
+  last:
+    runs-on: ubuntu-latest
+"""
+RELEASE = """name: Release
+jobs:
+  build:
+    with:
+      readme-samples: 'enforce'
+      package: GrpcAssertions
+      test-macos-arm64: true
+      expected-package-files: |
+        build/A.targets
+        buildTransitive/A.targets
+      release: true
+    uses: JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@{sha} # v1.2.3
+"""
+
+
+class WorkflowInputTests(_Base):
+    def workflows(self, ci=CI, release=RELEASE):
+        for name, text in (("ci.yml", ci), ("release.yml", release)):
+            if text is not None:
+                _write(self.dir, f".github/workflows/{name}", text)
+        return fl.lint_workflows(self.dir)
+
+    def test_the_same_inputs_are_fine_in_any_order_with_or_without_comments_and_quotes(self):
+        self.assertEqual(self.workflows(), [])
+
+    def test_a_system_that_only_ci_tests_flagged(self):
+        self.assertEqual(self.workflows(release=RELEASE.replace("      test-macos-arm64: true\n", "")),
+                         [".github/workflows/release.yml: input test-macos-arm64 of package-ci.yml is not set, in ci.yml it is true"])
+
+    def test_an_input_that_only_the_release_has_flagged(self):
+        self.assertEqual(self.workflows(ci=CI.replace("      readme-samples: enforce\n", "")),
+                         [".github/workflows/release.yml: input readme-samples of package-ci.yml is enforce, in ci.yml it is not set"])
+
+    def test_another_line_in_a_value_flagged(self):
+        self.assertEqual(self.workflows(release=RELEASE.replace("        buildTransitive/A.targets\n", "")),
+                         [".github/workflows/release.yml: input expected-package-files of package-ci.yml is | build/A.targets, "
+                          "in ci.yml it is | build/A.targets buildTransitive/A.targets"])
+
+    def test_a_call_without_inputs_has_none(self):
+        call = "jobs:\n  build:\n    uses: JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@{sha}\n"
+        self.assertEqual(self.workflows(ci=call, release=call), [])
+        self.assertEqual(self.workflows(ci=call.replace("jobs:\n  build:\n    uses", "uses"), release=call), [])
+
+    def test_a_repository_without_one_of_the_calls_is_fine(self):
+        self.assertEqual(self.workflows(ci=None, release=None), [])
+        self.assertEqual(self.workflows(ci=CI, release=None), [])
+        self.assertEqual(self.workflows(ci=CI, release="jobs:\n"), [])
 
 
 class SpellingTests(_Base):
@@ -737,6 +815,16 @@ class MainTests(_Base):
     def test_conforming_repo_exits_zero(self):
         _write(self.dir, "CHANGELOG.md", VALID)
         self.assertEqual(fl.main(["family_lint.py", self.dir]), 0)
+
+    def test_other_inputs_in_the_release_exit_one(self):
+        _write(self.dir, ".github/workflows/ci.yml", CI)
+        _write(self.dir, ".github/workflows/release.yml", RELEASE.replace("enforce", "report"))
+        self.assertEqual(fl.main(["family_lint.py", self.dir]), 1)
+
+    def test_another_version_in_a_project_exits_one(self):
+        for name, version in (("P1", "1.1.0"), ("P2", "1.0.0")):
+            _write(self.dir, f"src/{name}/{name}.csproj", f"<Project><PropertyGroup><Version>{version}</Version></PropertyGroup></Project>")
+        self.assertEqual(fl.main(["family_lint.py", self.dir]), 1)
 
     def test_violation_exits_one(self):
         _write(self.dir, "CHANGELOG.md", VALID)

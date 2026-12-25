@@ -13,16 +13,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   nuget.org and GitHub, and one busy answer (HTTP 408, 429 or 5xx) or broken connection used to count as a failure.
   They now try three more times, after 5, 15 and 30 seconds (`scripts/http_retry.py`).
 - **The NuGet package validation runs again** when all it reports is addresses that gave no answer for a moment, such
-  as a source file on GitHub (HTTP 503): after 15, 30 and 60 seconds, for at most five minutes. A missing source
-  file (HTTP 404) and any other error still fail at once.
-- **Two lint checks for a release.** The `[unreleased]` link of the CHANGELOG must compare from the newest version in
-  the file, and all projects under `src/` must have the same `<Version>`, one that is not behind the CHANGELOG.
-- **`test-linux-arm: true`** in `package-ci.yml` adds `Test (Linux ARM)`, for a package whose results can differ on an
-  ARM processor. It runs the suites without coverage. The default is `false`, so nothing changes for a package that
-  does not pass it.
+  as a source file on GitHub (HTTP 503): after 15, 30 and 60 seconds, with no new run after five minutes. A missing
+  source file (HTTP 404) and any other error still fail at once. A project or repository page that cannot be read runs
+  again too, as the tool does not say why; when that does not help, the error says to check the address.
+- **Three lint checks for a release.** The `[unreleased]` link of the CHANGELOG must compare from the newest version in
+  the file. All projects under `src/` must have the same `<Version>`, once, and not behind the CHANGELOG. And `ci.yml`
+  and `release.yml` must pass the same inputs to `package-ci.yml`, except `release`, so that a release passes the gates
+  and the systems of CI.
+- **`test-linux-arm64: true`** in `package-ci.yml` adds `Test (Linux ARM64)`, for a package whose results can differ on an
+  ARM processor. It runs the suites without coverage.
 
 ### Changed
 
+- **Every system is turned on in the same way.** The suites always run on Linux x64 and Windows x64, and on any other
+  system when its own input is `true`. `test-macos-arm64`, `false` unless a package sets it, replaces `test-macos`, which
+  was `true` unless a package turned it off. A package that tested on macOS by default must now ask for it.
+- **The jobs name their system and processor**: `Build, test & pack (Linux x64)`, `Test (Windows x64)`,
+  `Test (macOS ARM64)`, `Test (Linux ARM64)` and `TUnit contract (Linux x64)`. A ruleset that requires the old names must
+  require the new ones. The test jobs of this repository are renamed in the same way.
+- **The version gate of a release** reads `<Version>` as a property only: one inside a `PackageReference` no longer counts,
+  and a project file with the XML namespace of MSBuild is read too.
 - **`scripts/nuget_validation.py`** replaces `nuget_validation_report.py`: it runs the tool itself instead of reading
   the file the tool wrote.
 

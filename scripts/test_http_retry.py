@@ -42,6 +42,10 @@ class ReadTests(unittest.TestCase):
         self.assertEqual(self.waits(), [])
         self.assertEqual(self.out.getvalue(), "")
 
+    def test_no_read_waits_without_an_end(self):
+        self.read(http_error(503), answer(b"body"))
+        self.assertEqual([call.kwargs["timeout"] for call in self.urlopen.call_args_list], [http_retry.TIMEOUT] * 2)
+
     def test_a_temporary_failure_is_tried_again(self):
         self.assertEqual(self.read(http_error(503), http_error(429), answer(b"body")), b"body")
         self.assertEqual(self.waits(), [5, 15])

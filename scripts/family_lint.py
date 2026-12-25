@@ -7,6 +7,7 @@ Checks, each exit 1 on a violation:
 - CHANGELOG.md follows Keep a Changelog and the family conventions; its [unreleased] link compares from the newest
   version in the file;
 - every src/**/*.csproj has the same <Version>, and CHANGELOG.md has no newer one;
+- ci.yml and release.yml give package-ci.yml the same inputs, except release;
 - every src/**/*.csproj <PackageTags> follows the two-variant order;
 - American English: no known British spellings in tracked text files (a word list; release history and snapshot
   baselines excepted);
@@ -19,6 +20,7 @@ Checks, each exit 1 on a violation:
 - the shared files match the family templates (family_sync.py check: templates/package/, obsolete files, local tools).
 """
 import glob
+import itertools
 import os
 import re
 import subprocess
@@ -29,12 +31,15 @@ import xml.etree.ElementTree as ElementTree
 # The sibling module family_sync, also when Python runs isolated (-I), which leaves the script's folder off sys.path.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import family_sync
+import release_version
 
 ALLOWED_H3 = {"Added", "Changed", "Deprecated", "Removed", "Fixed", "Security", "BREAKING"}
 ORDER = ["Added", "Changed", "Deprecated", "Removed", "Fixed", "Security"]
 # A release, or a preview of one: 0.12.0, or 0.12.0-preview.1 for the versions consumers try before it.
 VERSION = r"\d+\.\d+\.\d+(?:-preview\.[1-9]\d*)?"
 VER_RE = re.compile(rf"^## \[({VERSION})\] - \d{{4}}-\d{{2}}-\d{{2}}: \S.*$")
+PACKAGE_CI_RE = re.compile(r" *uses: JohnVerheij/assertions-ci/\.github/workflows/package-ci\.yml@")
+COMMENT_RE = re.compile(r"(?:^|\s)#.*")
 VER_LOOSE = re.compile(rf"^## \[({VERSION})\]")
 FOOT_RE = re.compile(rf"^\[({VERSION})\]:(\s*)(\S.*?)\s*$")
 UNREL_FOOT_RE = re.compile(r"^\[[Uu]nreleased\]:(\s*)(\S.*?)\s*$")
@@ -327,11 +332,18 @@ def _changelog_versions(root: str) -> list[str]:
 
 
 def lint_versions(root: str) -> list[str]:
-    """The projects of a repository ship together, so each file under src declares the same <Version>. CHANGELOG.md can be
-    behind it (work on the next version), but a newer version there means that a release forgot the project files."""
+    """The projects of a repository ship together, so each file under src declares the same <Version>, once, as the
+    version gate of a release reads it. CHANGELOG.md can be behind it (work on the next version), but a newer version there
+    means that a release forgot the project files."""
     declared: dict[str, list[str]] = {}
+    issues = []
     for path in sorted(glob.glob(os.path.join(root, "src", "**", "*.csproj"), recursive=True)):
-        declared.setdefault(_declared_version(path) or "none", []).append(os.path.basename(path))
+        versions = _declared_versions(path)
+        if len(versions) > 1:
+            issues.append(f"src: {os.path.basename(path)} has more than one <Version>: {', '.join(versions)}")
+        declared.setdefault(versions[0] if versions else "none", []).append(os.path.basename(path))
+    if issues:
+        return issues
     if len(declared) > 1:
         listed = "; ".join(f"{version} in {', '.join(names)}" for version, names in declared.items())
         return [f"src: the projects differ in <Version>: {listed}"]
@@ -342,15 +354,52 @@ def lint_versions(root: str) -> list[str]:
     return []
 
 
-def _declared_version(path: str) -> str:
-    """The <Version> property of a project file, or '' without one, or when the file is not well-formed XML."""
+def _declared_versions(path: str) -> list[str]:
+    """The <Version> properties of a project file; none when the file is not well-formed XML."""
     try:
-        root = ElementTree.fromstring(_read(path))
+        return release_version.declared_versions(path)
     except ElementTree.ParseError:
-        return ""
-    versions = [(prop.text or "").strip() for group in root if _local_name(group) == "PropertyGroup"
-                for prop in group if _local_name(prop) == "Version"]
-    return next(filter(None, versions), "")
+        return []
+
+
+def lint_workflows(root: str) -> list[str]:
+    """A release runs the gates and the systems of CI, so ci.yml and release.yml give package-ci.yml the same inputs. The
+    input release is the only difference."""
+    ci, release = (_package_ci_inputs(os.path.join(root, ".github", "workflows", name)) for name in ("ci.yml", "release.yml"))
+    if ci is None or release is None:
+        return []
+    return [f".github/workflows/release.yml: input {name} of package-ci.yml is {release.get(name, 'not set')}, "
+            f"in ci.yml it is {ci.get(name, 'not set')}"
+            for name in sorted((ci.keys() | release.keys()) - {"release"}) if ci.get(name) != release.get(name)]
+
+
+def _package_ci_inputs(path: str) -> 'dict[str, str] | None':
+    """The inputs of the job of a workflow that calls package-ci.yml, without comments and quotes; None without such a job.
+    A value of more than one line is one text with spaces."""
+    lines = [COMMENT_RE.sub("", line).rstrip() for line in _read(path).splitlines()] if os.path.isfile(path) else []
+    lines = [line for line in lines if line]
+    call = next((number for number, line in enumerate(lines) if PACKAGE_CI_RE.match(line)), None)
+    if call is None:
+        return None
+    depth = _depth(lines[call])
+    first = next(number for number in range(call, -1, -1) if number == 0 or _depth(lines[number - 1]) < depth)
+    job = list(itertools.takewhile(lambda line: _depth(line) >= depth, lines[first:]))
+    given = itertools.dropwhile(lambda line: line != " " * depth + "with:", job)
+    given = list(itertools.takewhile(lambda line: _depth(line) > depth, itertools.islice(given, 1, None)))
+    inputs: dict[str, str] = {}
+    name = ""
+    for line in given:
+        if _depth(line) == _depth(given[0]):
+            name, _, value = (part.strip() for part in line.partition(":"))
+            inputs[name] = value.strip("'\"")
+        else:
+            inputs[name] += " " + line.strip()
+    return inputs
+
+
+def _depth(line: str) -> int:
+    """The number of spaces a line starts with."""
+    return len(line) - len(line.lstrip(" "))
 
 
 def _latest_release_line(root: str) -> 'str | None':
@@ -512,6 +561,7 @@ def main(argv: list[str]) -> int:
     for csproj in sorted(glob.glob(os.path.join(root, "src", "**", "*.csproj"), recursive=True)):
         issues += lint_tags(csproj)
     issues += lint_versions(root)
+    issues += lint_workflows(root)
     issues += lint_spelling(root, _tracked_files(root))
     drift: list[str] = []
     package = adapter_package(root)
@@ -527,7 +577,8 @@ def main(argv: list[str]) -> int:
         if drift:
             print("Update the shared files with: python3 .assertions-ci/scripts/family_sync.py --write")
         return 1
-    print("OK  changelog, package tags, versions, spelling, README facts, target frameworks and family templates conform")
+    print("OK  changelog, package tags, versions, workflow inputs, spelling, README facts, target frameworks and family "
+          "templates conform")
     return 0
 
 

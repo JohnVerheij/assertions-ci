@@ -7,9 +7,10 @@ Prints one line per package. For a package with errors it prints each kind of er
 with how often it occurs and up to three examples, so a hundred source-path errors stay readable.
 
 The tool reads every source file of the packages from GitHub, and the project and repository pages. It tries an address
-up to five times, but within a few seconds. When all it reports is addresses that gave no answer, or one that can be
-over in a moment (HTTP 408, 429 or 5xx), the validation runs again after a pause, up to three times. A missing source
-file (HTTP 404) is an error at once, and so is any other rule.
+up to five times within a few seconds, and waits 100 seconds for one that does not answer. When all it reports is
+addresses that gave no answer, or one that can be over in a moment (HTTP 408, 429 or 5xx), the validation runs again
+after a pause, up to three times. A missing source file (HTTP 404) is an error at once, and so is any other rule. For a
+project or repository page the tool does not say what the answer was, so a wrong address runs again too.
 
 Exit 1 when the tool reported any invalid package, failed, or its output is not the expected JSON.
 """
@@ -28,7 +29,8 @@ WAITS = (15, 30, 60)
 LIMIT = 300
 # Rule 52: the project or repository page. The message gives no reason. Rule 119: a source file, with the HTTP status or
 # the error of the connection behind the address.
-ADDRESS_RULES = (52, 119)
+PAGE_RULE = 52
+ADDRESS_RULES = (PAGE_RULE, 119)
 NOT_ACCESSIBLE = re.compile(r"' is not accessible(?: \(HTTP status code = (\d+)\)|: .*)?$", re.DOTALL)
 
 
@@ -112,7 +114,11 @@ def main(argv: 'list[str]') -> int:
         return 1
     lines, valid = report(result)
     print("\n".join(lines) if lines else "::error::The NuGet package validation reported no package")
-    if temporary_errors(result):
+    unread = temporary_errors(result)
+    if any(error.get("ErrorCode") == PAGE_RULE for error in unread):
+        print("::error::An address above still could not be read. Check that the project and repository addresses of the "
+              "packages are right. When they are, re-run the failed jobs later.")
+    elif unread:
         print("::error::The addresses above still gave no answer. That says nothing about the packages: re-run the failed "
               "jobs later.")
     elif valid and status:

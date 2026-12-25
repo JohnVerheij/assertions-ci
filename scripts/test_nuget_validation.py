@@ -125,6 +125,16 @@ class MainTests(unittest.TestCase):
         self.assertIn("::error::A.nupkg: rule 119, 1x: Source file 'https://example.test/A.cs'", out)
         self.assertIn("::error::The addresses above still gave no answer. ", out)
 
+    def test_a_page_that_cannot_be_read_can_be_a_wrong_address(self):
+        page = _error(52, "Project URL 'https://example.test/wrong' is not accessible")
+        for errors in ((page,), (UNAVAILABLE, page)):
+            with self.subTest(errors=len(errors)):
+                code, out = self.run_main(*[(_packages(*errors), 1)] * 4)
+                self.assertEqual(code, 1)
+                self.assertIn("::error::An address above still could not be read. Check that the project and repository "
+                              "addresses of the packages are right. ", out)
+                self.assertNotIn("says nothing about the packages", out)
+
     def test_no_new_run_starts_after_the_limit(self):
         for seconds, runs in ((284, 2), (286, 1)):
             with self.subTest(seconds=seconds), mock.patch.object(nv.time, "monotonic", side_effect=[0, seconds, 999]):
