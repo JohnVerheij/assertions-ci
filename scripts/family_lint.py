@@ -38,7 +38,6 @@ VER_RE = re.compile(rf"^## \[({VERSION})\] - \d{{4}}-\d{{2}}-\d{{2}}: \S.*$")
 VER_LOOSE = re.compile(rf"^## \[({VERSION})\]")
 FOOT_RE = re.compile(rf"^\[({VERSION})\]:(\s*)(\S.*?)\s*$")
 UNREL_FOOT_RE = re.compile(r"^\[[Uu]nreleased\]:(\s*)(\S.*?)\s*$")
-PROJECT_VERSION_RE = re.compile(r"<Version>\s*([^<]*?)\s*</Version>")
 TAGS_RE = re.compile(r"<PackageTags>(.*?)</PackageTags>")
 
 def _ver(s: str) -> tuple[int, ...]:
@@ -332,8 +331,7 @@ def lint_versions(root: str) -> list[str]:
     behind it (work on the next version), but a newer version there means that a release forgot the project files."""
     declared: dict[str, list[str]] = {}
     for path in sorted(glob.glob(os.path.join(root, "src", "**", "*.csproj"), recursive=True)):
-        found = PROJECT_VERSION_RE.search(XML_COMMENT_RE.sub("", _read(path)))
-        declared.setdefault(found.group(1) if found else "none", []).append(os.path.basename(path))
+        declared.setdefault(_declared_version(path) or "none", []).append(os.path.basename(path))
     if len(declared) > 1:
         listed = "; ".join(f"{version} in {', '.join(names)}" for version, names in declared.items())
         return [f"src: the projects differ in <Version>: {listed}"]
@@ -342,6 +340,17 @@ def lint_versions(root: str) -> list[str]:
     if newest and re.fullmatch(VERSION, version) and _ver(newest) > _ver(version):
         return [f"src: <Version> is {version}, and CHANGELOG.md has a section for {newest}"]
     return []
+
+
+def _declared_version(path: str) -> str:
+    """The <Version> property of a project file, or '' without one, or when the file is not well-formed XML."""
+    try:
+        root = ElementTree.fromstring(_read(path))
+    except ElementTree.ParseError:
+        return ""
+    versions = [(prop.text or "").strip() for group in root if _local_name(group) == "PropertyGroup"
+                for prop in group if _local_name(prop) == "Version"]
+    return next(filter(None, versions), "")
 
 
 def _latest_release_line(root: str) -> 'str | None':

@@ -291,6 +291,24 @@ class VersionTests(_Base):
         _write(self.dir, "src/P2/P2.csproj", "<Project><!-- <Version>1.0.0</Version> --><PropertyGroup><Version> 1.1.0 </Version></PropertyGroup></Project>")
         self.assertEqual(self.repo("1.1.0", "1.1.0"), [])
 
+    def test_every_way_to_write_the_property_counts(self):
+        for number, project in enumerate((
+            '<Project><PropertyGroup><Version >1.1.0</Version></PropertyGroup></Project>',
+            '<Project><PropertyGroup><Version Condition="">1.1.0</Version></PropertyGroup></Project>',
+            '<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003"><PropertyGroup><Version>1.1.0</Version></PropertyGroup></Project>',
+            '<Project><PropertyGroup><Version></Version></PropertyGroup><PropertyGroup><Version>1.1.0</Version></PropertyGroup></Project>',
+        ), start=5):
+            _write(self.dir, f"src/P{number}/P{number}.csproj", project)
+        self.assertEqual(self.repo("1.1.0"), [])
+
+    def test_the_version_of_a_package_reference_does_not_count(self):
+        _write(self.dir, "src/P1/P1.csproj", '<Project><ItemGroup><PackageReference Include="A"><Version>1.1.0</Version></PackageReference></ItemGroup></Project>')
+        self.assertEqual(self.repo("1.1.0"), ["src: the projects differ in <Version>: 1.1.0 in P0.csproj; none in P1.csproj"])
+
+    def test_a_project_that_is_not_xml_has_no_version(self):
+        _write(self.dir, "src/P1/P1.csproj", "<Project><PropertyGroup><Version>1.1.0</Version>")
+        self.assertEqual(self.repo("1.1.0"), ["src: the projects differ in <Version>: 1.1.0 in P0.csproj; none in P1.csproj"])
+
     def test_projects_behind_the_changelog_flagged(self):
         self.assertEqual(self.repo("1.0.0", "1.0.0"), ["src: <Version> is 1.0.0, and CHANGELOG.md has a section for 1.1.0"])
 
