@@ -11,9 +11,9 @@ build stage of a release, and a composite action for the publish stage.
 
 | Path | Purpose |
 | --- | --- |
-| `.github/workflows/package-ci.yml` | Reusable CI for one package repository: build, tests with coverage on each target framework (Linux), the same tests on Windows and macOS (with coverage for Codecov), license gate, .NET release gate, pack, API compatibility suppression check, dependency minimum gate, NuGet package validation, XML documentation check, package-content check, smoke test against the packed package, README code samples, Native AOT gate. With `release: true`, the build stage of a release, with the TUnit contract tests |
+| `.github/workflows/package-ci.yml` | Reusable CI for one package repository: build, tests with coverage on each target framework (Linux), the same tests on Windows and macOS (with coverage for Codecov) and optionally on Linux on ARM, license gate, .NET release gate, pack, API compatibility suppression check, dependency minimum gate, NuGet package validation, XML documentation check, package-content check, smoke test against the packed package, README code samples, Native AOT gate. With `release: true`, the build stage of a release, with the TUnit contract tests |
 | `.github/actions/package-publish/` | Composite action for the publish job of a package repository's `release.yml`: tag and checksum checks, attestations, NuGet push, GitHub release |
-| `.github/workflows/package-lint.yml` | Reusable family lint: CHANGELOG format, PackageTags, known British spellings, README facts, target frameworks, the shared files against the family templates, and typos with the family dictionary |
+| `.github/workflows/package-lint.yml` | Reusable family lint: CHANGELOG format, package versions, PackageTags, known British spellings, README facts, target frameworks, the shared files against the family templates, and typos with the family dictionary |
 | `.github/workflows/package-docs.yml` | Reusable documentation site: build, internal link check, docfx, GitHub Pages deployment |
 | `.github/workflows/package-codeql.yml` | Reusable CodeQL analysis (the C# of the shipped projects under `src/`, and the repository's workflows), with the shared configuration in `codeql/package-config.yml` |
 | `.github/workflows/package-zizmor.yml` | Reusable zizmor audit of the repository's workflows |
@@ -21,7 +21,8 @@ build stage of a release, and a composite action for the publish stage.
 | `templates/package/` | The family templates: the files every package repository shares, with placeholders |
 | `typos/family.toml` | The family dictionary for typos: excluded generated files and the words that are correct in the family |
 | `scripts/family_lint.py`, `scripts/family_sync.py`, `scripts/docs_linkcheck.py`, `scripts/render_templates.py` | The family lint, the template check and sync, the docs link check, and the template rendering for the workflow linters, with unit tests |
-| `scripts/xmldoc_check.py`, `scripts/nuget_validation_report.py`, `scripts/coverage_table.py`, `scripts/readme_samples.py` | The package checks of `package-ci.yml` (see [Package checks](#package-checks)), with unit tests |
+| `scripts/xmldoc_check.py`, `scripts/nuget_validation.py`, `scripts/coverage_table.py`, `scripts/readme_samples.py` | The package checks of `package-ci.yml` (see [Package checks](#package-checks)), with unit tests |
+| `scripts/http_retry.py` | Reads a URL and tries again when the server is busy or the connection breaks, for `dependency_minimums.py`, `verify_tag.py` and `nuget_validation.py`, with unit tests |
 | `scripts/markdown_fences.py` | Finds the fenced code blocks of a Markdown file as CommonMark does, and what each line is (code, HTML or paragraph text), for `readme_samples.py`, `docs_linkcheck.py` and `dependency_minimums.py`, with unit tests |
 | `.github/workflows/dependency-graph.yml` | Reusable workflow that submits the resolved NuGet dependencies (exact versions, transitive included) to GitHub's dependency graph |
 | `scripts/license_gate.py` | License gate used by `package-ci.yml`, with unit tests in `scripts/test_license_gate.py` |
@@ -81,6 +82,7 @@ jobs:
 | `license-allowlist` | empty | Newline-separated `PackageId=license` entries accepted besides MIT, for example `Grpc.Core.Api=Apache-2.0`; use `PackageId=file` for a package that ships a license file |
 | `readme-samples` | `report` | What a README C# sample that does not compile does: `report` (a warning on its README line) or `enforce` (fails the build); see [README code samples](#readme-code-samples) |
 | `test-macos` | `true` | `false` leaves out `Test (macOS)`, for a package with nothing that differs on macOS; pass it in `ci.yml` and `release.yml` (see [Jobs](#jobs)) |
+| `test-linux-arm` | `false` | `true` adds `Test (Linux ARM)`, for a package whose results can differ on an ARM processor; pass it in `ci.yml` and `release.yml` (see [Jobs](#jobs)) |
 | `release` | `false` | Release build; see [Releasing](#releasing-package-ciyml--package-publish) |
 
 ### Repository contract
@@ -110,6 +112,7 @@ Each job names the system it runs on; a caller's job `ci` shows them as `ci / <j
 | --- | --- | --- |
 | `Build, test & pack (Linux)` | always | Every gate below: the suites with coverage, pack, the smoke test, the Native AOT gate; with `release: true` also the release files |
 | `Test (Windows)`, `Test (macOS)` | always; macOS not with `test-macos: false` | Build, and the core, adapter and snapshot suites on every target framework, the core and adapter suites with coverage outside a release (for Codecov only): paths, line endings, links, file modes and owners differ on these systems |
+| `Test (Linux ARM)` | with `test-linux-arm: true` | The same as the two above, on an ARM processor and without coverage: it runs the code that the Linux job runs |
 | `TUnit contract (Linux)` | release builds | The [TUnit contract tests](#the-tunit-contract-tests) on the TUnit minimum of the packed adapter |
 | `Upload coverage` | other builds | The coverage reports of the three systems to Codecov in one upload, with the only OIDC token; also when a test job failed or never got a runner, with the reports there are |
 
@@ -119,8 +122,12 @@ line with branches that each system covers only in part (such as `OperatingSyste
 as partial. A test that needs one system skips itself on the others.
 
 macOS runners are scarce, and a release waits for `Test (macOS)`. A package can leave that job out with
-`test-macos: false`. Keep it for a package with code for macOS, or whose results can differ on ARM: the macOS runners
-are the only ARM machines here. Without it, a problem that only macOS has shows at the consumer.
+`test-macos: false`. Keep it for a package with code for macOS, or whose results can differ there. Without it, a
+problem that only macOS has shows at the consumer.
+
+The macOS runners have an ARM processor, on which floating-point results can differ from the ones on x64. A package that
+computes with them can add `Test (Linux ARM)` with `test-linux-arm: true`, which tests ARM without waiting for a Mac. It
+does not replace `Test (macOS)`, whose math functions, such as `Math.Sin`, are other ones than those of Linux.
 
 ### Target frameworks
 
@@ -177,8 +184,8 @@ Besides the tests, `package-ci.yml` checks what a consumer gets:
 | Check | What fails |
 | --- | --- |
 | Coverage per test run | Nothing: before the merge, a table in the job summary shows each suite's coverage per framework and assembly, so code that only one framework covers shows. The thresholds apply to the merged report |
-| NuGet package validation | [Meziantou's validator](https://github.com/meziantou/Meziantou.Framework) on every packed package: SourceLink and a deterministic build, symbols whose sources resolve, XML documentation, readme, license, repository metadata, tags, optimized assemblies. An icon is required from version 1.0.0. The tool's version is pinned in the workflow and updated by Renovate here |
-| Dependency minimums | `scripts/dependency_minimums.py` compares the dependency minimums of each packed package with those of its baseline: the highest version on nuget.org that is not above the packed one (the version before it, or the version itself once it is published; a release is never compared with a preview), in each target framework the baseline also has. A raised minimum reaches every consumer, so an entry of the version's CHANGELOG section (a paragraph, also one wrapped over several lines, such as a list item; a heading; or a table row) must name the dependency in code formatting and give its new minimum, not as the old one after "from", as in ``- **`TUnit.Assertions`** and **`TUnit.Core`** minimum versions raised from 1.85.0 to 1.90.2.`` For a package version that is not on nuget.org yet, a missing entry fails a release build and any build whose CHANGELOG has a heading for the version, also an empty one (a release pull request). On other builds it is a notice. A package version that is already on nuget.org, after its release or as one package of a partly published release, is compared with itself as published, so a dependency update since then is a notice. A notice gives the entry the next release needs, so the update still merges, and that entry under `[Unreleased]` answers it. A failure to read nuget.org fails a release build only; an unreadable CHANGELOG or package (also a packed version or dependency minimum that is not a version), or packed packages that differ in version, fail every build. The adapter's dependency on its own core package is not checked |
+| NuGet package validation | [Meziantou's validator](https://github.com/meziantou/Meziantou.Framework) on every packed package: SourceLink and a deterministic build, symbols whose sources resolve, XML documentation, readme, license, repository metadata, tags, optimized assemblies. An icon is required from version 1.0.0. When all it reports is addresses that gave no answer for a moment (HTTP 408, 429 or 5xx on a source file, a broken connection, or a project page that cannot be read), it runs again after 15, 30 and 60 seconds, for at most five minutes from the start of the first run, and fails when that did not help. The tool's version is pinned in the workflow and updated by Renovate here |
+| Dependency minimums | `scripts/dependency_minimums.py` compares the dependency minimums of each packed package with those of its baseline: the highest version on nuget.org that is not above the packed one (the version before it, or the version itself once it is published; a release is never compared with a preview), in each target framework the baseline also has. A raised minimum reaches every consumer, so an entry of the version's CHANGELOG section (a paragraph, also one wrapped over several lines, such as a list item; a heading; or a table row) must name the dependency in code formatting and give its new minimum, not as the old one after "from", as in ``- **`TUnit.Assertions`** and **`TUnit.Core`** minimum versions raised from 1.85.0 to 1.90.2.`` For a package version that is not on nuget.org yet, a missing entry fails a release build and any build whose CHANGELOG has a heading for the version, also an empty one (a release pull request). On other builds it is a notice. A package version that is already on nuget.org, after its release or as one package of a partly published release, is compared with itself as published, so a dependency update since then is a notice. A notice gives the entry the next release needs, so the update still merges, and that entry under `[Unreleased]` answers it. A failure to read nuget.org, after four tries, fails a release build only; an unreadable CHANGELOG or package (also a packed version or dependency minimum that is not a version), or packed packages that differ in version, fail every build. The adapter's dependency on its own core package is not checked |
 | XML documentation | `scripts/xmldoc_check.py` on the packed XML documentation, which is what an IDE shows: an empty member, a generator placeholder summary (`Generated extension method for ...`), or an `<inheritdoc cref>` (also one inside `<summary>`) that leads to no summary. A summary with only a reference such as `<see cref>` counts. A target is resolved in the same framework where it exists; a member of a documented type without an entry of its own is reported, any other target outside the packages (TUnit, the .NET libraries) is not checked |
 | .NET release gate | `scripts/net_line_gate.py` on the restore output of `src/*`: per target framework, a package that ships to consumers (the license gate's walk) and ships one version per .NET release must not be newer than the framework. Microsoft.Extensions.Logging 11.0.0 in the `net10.0` dependencies fails it. Such a package is a `System.*`, `Microsoft.Extensions.*`, `Microsoft.AspNetCore.*`, `Microsoft.Bcl.*`, `Microsoft.NETCore.*` or `Microsoft.Win32.*` package whose `.nuspec` repository is `dotnet/dotnet`, `dotnet/runtime`, `dotnet/aspnetcore` or `dotnet/extensions`; a package whose `.nuspec` names no repository is not checked. Build-only packages (PrivateAssets=all, such as SourceLink) are not checked either |
 | README code samples | See below; `report` by default |
@@ -247,7 +254,7 @@ always match the pinned version. `family_sync.py --write` writes the callers (se
 
 | Workflow | Caller needs | What it runs |
 | --- | --- | --- |
-| `package-lint.yml` | `contents: read` | `scripts/family_lint.py`: the CHANGELOG format, the `<PackageTags>` order, known British spellings in the tracked text files (a word list, not a dictionary), the README facts (the TUnit minimum in every README equals the central TUnit version; the adapter README names every sibling package; the first `SECURITY.md` supported-versions row is the current `X.Y.x` line), `family_sync.py`'s template check, and typos with the family dictionary (`typos/family.toml`; a line ending in a `spellchecker:disable-line` comment is skipped) |
+| `package-lint.yml` | `contents: read` | `scripts/family_lint.py`: the CHANGELOG format (with an `[unreleased]` link that compares from the newest version), one `<Version>` in all projects under `src/` that is not behind the CHANGELOG, the `<PackageTags>` order, known British spellings in the tracked text files (a word list, not a dictionary), the README facts (the TUnit minimum in every README equals the central TUnit version; the adapter README names every sibling package; the first `SECURITY.md` supported-versions row is the current `X.Y.x` line), `family_sync.py`'s template check, and typos with the family dictionary (`typos/family.toml`; a line ending in a `spellchecker:disable-line` comment is skipped) |
 | `package-docs.yml` | input `package`; `contents: read`, `pages: write`, `id-token: write` | Build, Markdown pages from the repository files, `scripts/docs_linkcheck.py`, docfx, and on pushes the GitHub Pages deployment |
 | `package-codeql.yml` | `contents: read`, `security-events: write`, `actions: read` | CodeQL for C# (the shipped projects, built) and the workflows, `security-extended` queries, `codeql/package-config.yml` |
 | `package-zizmor.yml` | `contents: read`, `actions: read` | zizmor on the repository's workflows, blocking on any finding |
@@ -478,6 +485,14 @@ counts the code that only runs on Windows or macOS.
 
 A package that needs no macOS run can now pass `test-macos: false`, in `ci.yml` and `release.yml` (see [Jobs](#jobs)).
 
+### Adopting 1.16.0 in a package repository
+
+Nothing to do: Renovate's update of the pins is enough. The family lint has two new checks, on the version of the project
+files and on the `[unreleased]` link of `CHANGELOG.md`. All nine package repositories pass them.
+
+A package whose results can differ on an ARM processor can now pass `test-linux-arm: true`, in `ci.yml` and `release.yml`
+(see [Jobs](#jobs)).
+
 ## Using `dependency-graph.yml`
 
 GitHub's dependency graph doesn't resolve centrally managed NuGet versions: the static parse of the csproj files
@@ -576,7 +591,8 @@ jobs:
 ```
 
 A repository without a core package passes `has-core: false` to both `package-ci.yml` and `package-publish`. One that
-leaves out the macOS job passes `test-macos: false` to `package-ci.yml` only, here and in `ci.yml`.
+leaves out the macOS job (`test-macos: false`) or adds the ARM one (`test-linux-arm: true`) passes that to
+`package-ci.yml` only, here and in `ci.yml`.
 
 ### What the build job adds with `release: true`
 
@@ -589,8 +605,8 @@ leaves out the macOS job passes `test-macos: false` to `package-ci.yml` only, he
    - an OpenVEX document with no statements yet.
 4. **`SHA256SUMS`** over all release files. Its own hash is the `checksum` output.
 
-The test jobs on Windows and macOS (unless `test-macos: false`) run in a release build too, and the publish job waits
-for them. Another job runs the [TUnit contract tests](#the-tunit-contract-tests) on the minimum TUnit version that the
+The test jobs on Windows, on macOS (unless `test-macos: false`) and on ARM (with `test-linux-arm: true`) run in a
+release build too, and the publish job waits for them. Another job runs the [TUnit contract tests](#the-tunit-contract-tests) on the minimum TUnit version that the
 packed adapter declares, on `net10.0` and `net11.0`: that is the version consumers get. A release raises it, so a
 regression stops the release here. When the minimum is older than `TUnitContractMinimum` of the contract tests, they
 are skipped with a notice: that version does not have every fix yet. The adapter declares one inclusive minimum for

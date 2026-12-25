@@ -55,6 +55,11 @@ on:
         required: false
         type: boolean
         default: true
+      test-linux-arm:
+        description: Whether the suites also run on Linux on ARM. For a package whose results can differ on an ARM processor.
+        required: false
+        type: boolean
+        default: false
       release:
         description: Release build. Adds the version gate, release notes, a CycloneDX SBOM and an OpenVEX document per package, and uploads them with the packages and a SHA256SUMS file as the release-packages artifact. Skips the Codecov upload.
         required: false
@@ -377,7 +382,8 @@ jobs:
         # Meziantou's validation of every packed package: SourceLink and a deterministic build, symbols whose sources
         # resolve, XML documentation, readme, license, repository metadata, tags and optimized assemblies. An icon is
         # required from 1.0.0; the packages omit it before (their csproj files record that). The tool comes from
-        # nuget.org at the version below, which Renovate updates in assertions-ci.
+        # nuget.org at the version below, which Renovate updates in assertions-ci. The script runs it again when all it
+        # reports is addresses that gave no answer for a moment, such as a source file on GitHub (HTTP 503).
         env:
           # renovate: datasource=nuget depName=Meziantou.Framework.NuGetPackageValidation.Tool
           NUGET_VALIDATION_VERSION: 2.0.28
@@ -389,14 +395,8 @@ jobs:
           if [[ "$VERSION" == 0.* ]]; then
             EXCLUDED=(--excluded-rules IconMustBeSet)
           fi
-          STATUS=0
-          "$RUNNER_TEMP/nuget-validation/meziantou.validate-nuget-package" ./artifacts/*.nupkg "${EXCLUDED[@]}" \
-            > "$RUNNER_TEMP/nuget-validation.json" || STATUS=$?
-          python3 .assertions-ci/scripts/nuget_validation_report.py "$RUNNER_TEMP/nuget-validation.json"
-          if [ "$STATUS" -ne 0 ]; then
-            echo "::error::meziantou.validate-nuget-package exited with $STATUS"
-            exit 1
-          fi
+          python3 .assertions-ci/scripts/nuget_validation.py \
+            "$RUNNER_TEMP/nuget-validation/meziantou.validate-nuget-package" ./artifacts/*.nupkg "${EXCLUDED[@]}"
 
       - name: XML documentation
         # What an IDE shows for the packed assemblies: no empty member, no generator placeholder summary, and every
@@ -639,25 +639,25 @@ jobs:
     # owners differ there. The coverage thresholds, packing, the smoke test, the Native AOT gate and the release files
     # stay in the Linux job. Outside a release, these jobs collect coverage too, for Codecov only: it adds the lines
     # that only one system runs to the Linux report. A release build runs these jobs as well, so a failure on either
-    # system stops the release. A package can leave macOS out with test-macos: false.
+    # system stops the release. A package can leave macOS out with test-macos: false, and add Linux on ARM with
+    # test-linux-arm: true. That job runs the code of the Linux job, so it collects no coverage.
     name: Test (${{ matrix.system }})
     strategy:
       fail-fast: false
       matrix:
-        system: [Windows, macOS]
-        exclude: ${{ fromJSON(inputs.test-macos && '[]' || '[{"system":"macOS"}]') }}
-    runs-on: ${{ matrix.system == 'Windows' && 'windows-latest' || 'macos-latest' }}
+        system: ${{ fromJSON(format('["Windows"{0}{1}]', inputs.test-macos && ',"macOS"' || '', inputs.test-linux-arm && ',"Linux ARM"' || '')) }}
+    runs-on: ${{ matrix.system == 'Windows' && 'windows-latest' || matrix.system == 'macOS' && 'macos-latest' || 'ubuntu-24.04-arm' }}
     timeout-minutes: 30   # every suite runs once per target framework
     permissions:
       contents: read   # checkout only
     env:
       PACKAGE: ${{ inputs.package }}
-      RELEASE: ${{ inputs.release }}
+      WITH_COVERAGE: ${{ !inputs.release && matrix.system != 'Linux ARM' }}
       DOTNET_NOLOGO: 'true'
       DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
     defaults:
       run:
-        shell: bash   # Git Bash on Windows, so that every step reads the same on the three systems
+        shell: bash   # Git Bash on Windows, so that every step reads the same on each system
 
     steps:
       - name: Validate inputs
@@ -710,13 +710,13 @@ jobs:
         run: dotnet build --configuration Release --no-restore
 
       - name: Test core suite
-        # With coverage outside a release, with the settings and the output of the Linux job.
+        # With coverage outside a release (not on ARM), with the settings and the output of the Linux job.
         if: inputs.has-core
         env:
           FRAMEWORKS: ${{ steps.frameworks.outputs.core }}
         run: |
           COVERAGE=()
-          if [ "$RELEASE" != "true" ]; then
+          if [ "$WITH_COVERAGE" = "true" ]; then
             COVERAGE=(-- --coverage --coverage-settings .config/codecoverage.settings.xml \
               --coverage-output coverage.cobertura.xml --coverage-output-format=cobertura)
           fi
@@ -733,12 +733,12 @@ jobs:
           fi
 
       - name: Test adapter suite
-        # With coverage outside a release, as the core suite.
+        # With coverage as the core suite.
         env:
           FRAMEWORKS: ${{ steps.frameworks.outputs.adapter }}
         run: |
           COVERAGE=()
-          if [ "$RELEASE" != "true" ]; then
+          if [ "$WITH_COVERAGE" = "true" ]; then
             COVERAGE=(-- --coverage --coverage-settings .config/codecoverage.settings.xml \
               --coverage-output coverage.cobertura.xml --coverage-output-format=cobertura)
           fi
@@ -774,7 +774,7 @@ jobs:
         # One file per suite and framework, named after both and the system, so that the upload job can take the
         # reports of every system into one folder. Also after a failed suite, as the Linux job's report is. For Codecov
         # only, as the next step: an error here does not fail a job whose tests passed.
-        if: ${{ !inputs.release && !cancelled() }}
+        if: ${{ env.WITH_COVERAGE == 'true' && !cancelled() }}
         continue-on-error: true
         env:
           SYSTEM: ${{ matrix.system }}
@@ -792,7 +792,7 @@ jobs:
 
       - name: Upload coverage reports
         # For Codecov only: an error of the artifact store does not fail a job whose tests passed.
-        if: ${{ !inputs.release && !cancelled() }}
+        if: ${{ env.WITH_COVERAGE == 'true' && !cancelled() }}
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

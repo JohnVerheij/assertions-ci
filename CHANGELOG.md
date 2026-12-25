@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Reads from the network are tried again.** The dependency minimum gate and the check of a release's tag read
+  nuget.org and GitHub, and one busy answer (HTTP 408, 429 or 5xx) or broken connection used to count as a failure.
+  They now try three more times, after 5, 15 and 30 seconds (`scripts/http_retry.py`).
+- **The NuGet package validation runs again** when all it reports is addresses that gave no answer for a moment, such
+  as a source file on GitHub (HTTP 503): after 15, 30 and 60 seconds, for at most five minutes. A missing source
+  file (HTTP 404) and any other error still fail at once.
+- **Two lint checks for a release.** The `[unreleased]` link of the CHANGELOG must compare from the newest version in
+  the file, and all projects under `src/` must have the same `<Version>`, one that is not behind the CHANGELOG.
+- **`test-linux-arm: true`** in `package-ci.yml` adds `Test (Linux ARM)`, for a package whose results can differ on an
+  ARM processor. It runs the suites without coverage. The default is `false`, so nothing changes for a package that
+  does not pass it.
+
+### Changed
+
+- **`scripts/nuget_validation.py`** replaces `nuget_validation_report.py`: it runs the tool itself instead of reading
+  the file the tool wrote.
+
 ## [1.15.0] - 2026-12-22: coverage from Windows and macOS, and an optional macOS job
 
 Minor release. A package repository adopts it through Renovate's update of its pins and changes nothing else (see

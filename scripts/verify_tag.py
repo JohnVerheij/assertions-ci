@@ -18,6 +18,7 @@ Exit code 1 when a check fails.
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import sys
@@ -25,6 +26,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Callable
+
+import http_retry
 
 Fetch = Callable[[str], dict]
 TAG_PREFIX = "refs/tags/"
@@ -39,8 +42,7 @@ def api_fetcher(api_url: str, token: str) -> Fetch:
         if token:
             request.add_header("Authorization", f"Bearer {token}")
         try:
-            with urllib.request.urlopen(request, timeout=30) as response:
-                return json.load(response)
+            return json.loads(http_retry.read(request))
         except urllib.error.HTTPError as error:
             raise ValueError(f"GitHub API {path} returned HTTP {error.code}") from error
 
@@ -97,7 +99,7 @@ def main(fetch: Fetch | None = None) -> int:
             fetch = api_fetcher(os.environ.get("GITHUB_API_URL", "https://api.github.com"),
                                 os.environ.get("GITHUB_TOKEN", ""))
         lines = check(repo, ref, sha, os.environ.get("EXPECTED_VERSION", ""), fetch)
-    except (KeyError, OSError, ValueError) as error:
+    except (KeyError, OSError, ValueError, http.client.HTTPException) as error:
         print(f"::error::{error}")
         return 1
     for line in lines:

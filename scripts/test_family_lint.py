@@ -200,6 +200,23 @@ class ChangelogTests(_Base):
         )
         self.assertTrue(_matches(self.changelog(text), "should target 'HEAD'"))
 
+    def test_unreleased_footer_that_misses_the_newest_version_flagged(self):
+        text = VALID.replace("compare/v1.1.0...HEAD", "compare/v1.0.0...HEAD")
+        self.assertEqual(self.changelog(text), ["L15: footer [unreleased] should compare from the newest version, "
+                                                "'v1.1.0...HEAD': 'https://example.com/compare/v1.0.0...HEAD'"])
+
+    def test_unreleased_footer_of_a_longer_version_flagged(self):
+        text = VALID.replace("compare/v1.1.0...HEAD", "compare/v11.1.0...HEAD")
+        self.assertTrue(_matches(self.changelog(text), "should compare from the newest version, 'v1.1.0...HEAD'"))
+
+    def test_unreleased_footer_after_a_release_of_previews_flagged(self):
+        text = RELEASED.replace("compare/v1.2.0...HEAD", "compare/v1.2.0-preview.2...HEAD")
+        self.assertTrue(_matches(self.changelog(text), "should compare from the newest version, 'v1.2.0...HEAD'"))
+
+    def test_unreleased_footer_before_the_first_version_is_fine(self):
+        text = "# Changelog\n\n## [Unreleased]\n\n[unreleased]: https://example.com/commits/HEAD\n"
+        self.assertEqual(self.changelog(text), [])
+
     def test_version_section_without_footer_flagged(self):
         text = VALID.replace("[1.0.0]: https://example.com/releases/tag/v1.0.0\n", "")
         self.assertTrue(_matches(self.changelog(text), "[1.0.0] version section has no footer link"))
@@ -249,6 +266,50 @@ def _write(root, name, text):
     with open(path, "w", encoding="utf-8", newline="\n") as handle:
         handle.write(text)
     return name
+
+
+class VersionTests(_Base):
+    def repo(self, *versions, changelog=VALID):
+        for number, version in enumerate(versions):
+            body = "" if version is None else f"<Version>{version}</Version>"
+            _write(self.dir, f"src/P{number}/P{number}.csproj", f"<Project><PropertyGroup>{body}</PropertyGroup></Project>")
+        if changelog is not None:
+            _write(self.dir, "CHANGELOG.md", changelog)
+        return fl.lint_versions(self.dir)
+
+    def test_the_same_version_everywhere_is_fine(self):
+        self.assertEqual(self.repo("1.1.0", "1.1.0", "1.1.0"), [])
+
+    def test_a_project_left_at_the_last_version_flagged(self):
+        self.assertEqual(self.repo("1.1.0", "1.0.0", "1.1.0"),
+                         ["src: the projects differ in <Version>: 1.1.0 in P0.csproj, P2.csproj; 1.0.0 in P1.csproj"])
+
+    def test_a_project_without_a_version_flagged(self):
+        self.assertEqual(self.repo("1.1.0", None), ["src: the projects differ in <Version>: 1.1.0 in P0.csproj; none in P1.csproj"])
+
+    def test_a_version_in_a_comment_does_not_count(self):
+        _write(self.dir, "src/P2/P2.csproj", "<Project><!-- <Version>1.0.0</Version> --><PropertyGroup><Version> 1.1.0 </Version></PropertyGroup></Project>")
+        self.assertEqual(self.repo("1.1.0", "1.1.0"), [])
+
+    def test_projects_behind_the_changelog_flagged(self):
+        self.assertEqual(self.repo("1.0.0", "1.0.0"), ["src: <Version> is 1.0.0, and CHANGELOG.md has a section for 1.1.0"])
+
+    def test_a_preview_behind_its_release_flagged(self):
+        self.assertEqual(self.repo("1.2.0-preview.2", changelog=RELEASED),
+                         ["src: <Version> is 1.2.0-preview.2, and CHANGELOG.md has a section for 1.2.0"])
+
+    def test_projects_ahead_of_the_changelog_are_fine(self):
+        self.assertEqual(self.repo("1.2.0", "1.2.0"), [])
+
+    def test_without_a_changelog_only_the_projects_are_compared(self):
+        self.assertEqual(self.repo("1.0.0", "1.0.0", changelog=None), [])
+
+    def test_a_version_that_is_not_written_out_is_not_compared_with_the_changelog(self):
+        self.assertEqual(self.repo("$(FamilyVersion)", "$(FamilyVersion)"), [])
+
+    def test_a_repository_without_projects_or_versions_is_fine(self):
+        self.assertEqual(self.repo(), [])
+        self.assertEqual(self.repo(None, None), [])
 
 
 class SpellingTests(_Base):

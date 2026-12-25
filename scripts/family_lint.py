@@ -4,7 +4,9 @@
 Usage: family_lint.py [<repo root>]  (default: the current directory)
 
 Checks, each exit 1 on a violation:
-- CHANGELOG.md follows Keep a Changelog and the family conventions;
+- CHANGELOG.md follows Keep a Changelog and the family conventions; its [unreleased] link compares from the newest
+  version in the file;
+- every src/**/*.csproj has the same <Version>, and CHANGELOG.md has no newer one;
 - every src/**/*.csproj <PackageTags> follows the two-variant order;
 - American English: no known British spellings in tracked text files (a word list; release history and snapshot
   baselines excepted);
@@ -36,6 +38,7 @@ VER_RE = re.compile(rf"^## \[({VERSION})\] - \d{{4}}-\d{{2}}-\d{{2}}: \S.*$")
 VER_LOOSE = re.compile(rf"^## \[({VERSION})\]")
 FOOT_RE = re.compile(rf"^\[({VERSION})\]:(\s*)(\S.*?)\s*$")
 UNREL_FOOT_RE = re.compile(r"^\[[Uu]nreleased\]:(\s*)(\S.*?)\s*$")
+PROJECT_VERSION_RE = re.compile(r"<Version>\s*([^<]*?)\s*</Version>")
 TAGS_RE = re.compile(r"<PackageTags>(.*?)</PackageTags>")
 
 def _ver(s: str) -> tuple[int, ...]:
@@ -98,6 +101,16 @@ def _section_issues(line: str, i: int, cur: 'str | None', seen: list[int]) -> li
     seen.append(idx)
     return out
 
+def _unreleased_base_issues(lines: list[str], header_versions: list[str]) -> list[str]:
+    """The [unreleased] link must compare from the newest version in the file; a release easily leaves it at the one
+    before. Nothing to compare before the first version. A link that does not end in HEAD is reported by _footer_issues."""
+    if not header_versions:
+        return []
+    expected = f"/v{max(header_versions, key=_ver)}...HEAD"
+    links = [(i, m.group(2)) for i, m in enumerate(map(UNREL_FOOT_RE.match, lines), 1) if m]
+    return [f"L{i}: footer [unreleased] should compare from the newest version, '{expected[1:]}': {target!r}"
+            for i, target in links if target.endswith("HEAD") and not target.endswith(expected)]
+
 def lint_changelog(path: str) -> list[str]:
     with open(path, encoding="utf-8") as f:
         lines = f.read().splitlines()
@@ -129,6 +142,7 @@ def lint_changelog(path: str) -> list[str]:
         else:
             v += _footer_issues(line, i, footer_versions)
     v += _order_issues(header_versions)
+    v += _unreleased_base_issues(lines, header_versions)
     for miss in sorted(set(header_versions) - set(footer_versions)):
         v.append(f"[{miss}] version section has no footer link")
     for miss in sorted(set(footer_versions) - set(header_versions)):
@@ -306,11 +320,33 @@ def _family_issues(root: str, package: str) -> list[str]:
             for sibling in FAMILY if sibling != package and f"{sibling}.TUnit" not in text]
 
 
-def _latest_release_line(root: str) -> 'str | None':
-    """The X.Y of the newest release in CHANGELOG.md that is not a preview; None without one."""
+def _changelog_versions(root: str) -> list[str]:
+    """The versions with a section in CHANGELOG.md, previews included."""
     path = os.path.join(root, "CHANGELOG.md")
     found = [VER_LOOSE.match(line) for line in _read(path).splitlines()] if os.path.isfile(path) else []
-    releases = [m.group(1) for m in found if m and "-" not in m.group(1)]
+    return [m.group(1) for m in found if m]
+
+
+def lint_versions(root: str) -> list[str]:
+    """The projects of a repository ship together, so each file under src declares the same <Version>. CHANGELOG.md can be
+    behind it (work on the next version), but a newer version there means that a release forgot the project files."""
+    declared: dict[str, list[str]] = {}
+    for path in sorted(glob.glob(os.path.join(root, "src", "**", "*.csproj"), recursive=True)):
+        found = PROJECT_VERSION_RE.search(XML_COMMENT_RE.sub("", _read(path)))
+        declared.setdefault(found.group(1) if found else "none", []).append(os.path.basename(path))
+    if len(declared) > 1:
+        listed = "; ".join(f"{version} in {', '.join(names)}" for version, names in declared.items())
+        return [f"src: the projects differ in <Version>: {listed}"]
+    version = next(iter(declared), "")
+    newest = max(_changelog_versions(root), key=_ver, default=None)
+    if newest and re.fullmatch(VERSION, version) and _ver(newest) > _ver(version):
+        return [f"src: <Version> is {version}, and CHANGELOG.md has a section for {newest}"]
+    return []
+
+
+def _latest_release_line(root: str) -> 'str | None':
+    """The X.Y of the newest release in CHANGELOG.md that is not a preview; None without one."""
+    releases = [version for version in _changelog_versions(root) if "-" not in version]
     return max(releases, key=_ver).rpartition(".")[0] if releases else None
 
 
@@ -466,6 +502,7 @@ def main(argv: list[str]) -> int:
         issues += [f"CHANGELOG.md: {x}" for x in lint_changelog(changelog)]
     for csproj in sorted(glob.glob(os.path.join(root, "src", "**", "*.csproj"), recursive=True)):
         issues += lint_tags(csproj)
+    issues += lint_versions(root)
     issues += lint_spelling(root, _tracked_files(root))
     drift: list[str] = []
     package = adapter_package(root)
@@ -481,7 +518,7 @@ def main(argv: list[str]) -> int:
         if drift:
             print("Update the shared files with: python3 .assertions-ci/scripts/family_sync.py --write")
         return 1
-    print("OK  changelog, package tags, spelling, README facts, target frameworks and family templates conform")
+    print("OK  changelog, package tags, versions, spelling, README facts, target frameworks and family templates conform")
     return 0
 
 

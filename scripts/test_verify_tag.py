@@ -183,6 +183,15 @@ class ApiFetcherTests(unittest.TestCase):
             verify.api_fetcher("https://api.example.test", "")("/x")
         self.assertIsNone(urlopen.call_args.args[0].get_header("Authorization"))
 
+    def test_a_temporary_failure_is_tried_again(self):
+        error = verify.urllib.error.HTTPError("https://api.example.test/x", 502, "Bad Gateway", {}, None)
+        response = mock.MagicMock()
+        response.__enter__.return_value = io.BytesIO(b"{}")
+        with mock.patch("urllib.request.urlopen", side_effect=[error, response]), \
+                mock.patch.object(verify.http_retry.time, "sleep") as sleep, redirect_stdout(io.StringIO()):
+            self.assertEqual(verify.api_fetcher("https://api.example.test", "")("/x"), {})
+        sleep.assert_called_once()
+
     def test_http_error_becomes_value_error(self):
         error = verify.urllib.error.HTTPError("https://api.example.test/x", 404, "Not Found", {}, None)
         with mock.patch("urllib.request.urlopen", side_effect=error):
