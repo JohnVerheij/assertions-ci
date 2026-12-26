@@ -459,6 +459,24 @@ class WorkflowInputTests(_Base):
                    .replace("      release: true\n", "      release: true   # the \"only\" difference\n    # uses: a/package-ci.yml@v1\n"))
         self.assertEqual(self.workflows(release=release), [])
 
+    def test_an_expression_flagged_also_when_both_have_it(self):
+        value = "${{ github.event_name == github.ref_name }}"
+        error = ("input test-macos-arm64 of package-ci.yml is an expression, which can give a release another value than CI; "
+                 "write the value itself")
+        ci, release = (text.replace("arm64: true", f"arm64: {value}") for text in (CI, RELEASE))
+        self.assertEqual(self.workflows(ci=ci, release=release),
+                         [f".github/workflows/ci.yml: {error}", f".github/workflows/release.yml: {error}"])
+        self.assertEqual(self.workflows(ci=ci), [f".github/workflows/ci.yml: {error}"])
+        self.assertEqual(self.workflows(release=release), [f".github/workflows/release.yml: {error}"])
+
+    def test_an_expression_in_a_block_value_flagged(self):
+        self.assertEqual(self.workflows(release=RELEASE.replace("        build/A.targets\n", "        ${{ vars.FILES }}\n")),
+                         [".github/workflows/release.yml: input expected-package-files of package-ci.yml is an expression, which "
+                          "can give a release another value than CI; write the value itself"])
+
+    def test_the_input_release_can_be_an_expression(self):
+        self.assertEqual(self.workflows(release=RELEASE.replace("release: true", "release: ${{ github.ref_type == github.ref }}")), [])
+
     def test_an_empty_value_is_not_the_same_as_no_input(self):
         self.assertEqual(self.workflows(release=RELEASE.replace("'enforce'", "''")),
                          [".github/workflows/release.yml: input readme-samples of package-ci.yml is empty, in ci.yml it is enforce"])

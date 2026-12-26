@@ -379,9 +379,11 @@ def _declared_versions(path: str) -> list[str]:
 
 def lint_workflows(root: str) -> list[str]:
     """A release runs the gates and the systems of CI, so ci.yml and release.yml give package-ci.yml the same inputs. The
-    input release is the only difference."""
+    input release is the only difference. An expression is reported in either file, also when both have the same one: what
+    it gives depends on the run, so a release can get another value than CI."""
     calls = []
-    for name in ("ci.yml", "release.yml"):
+    files = ("ci.yml", "release.yml")
+    for name in files:
         try:
             calls.append(_package_ci_inputs(os.path.join(root, ".github", "workflows", name)))
         except ValueError as error:
@@ -389,9 +391,14 @@ def lint_workflows(root: str) -> list[str]:
     ci, release = calls
     if ci is None or release is None:
         return []
-    return [f".github/workflows/release.yml: input {name} of package-ci.yml is {release.get(name, 'not set') or 'empty'}, "
-            f"in ci.yml it is {ci.get(name, 'not set') or 'empty'}"
-            for name in sorted((ci.keys() | release.keys()) - {"release"}) if ci.get(name) != release.get(name)]
+    names = sorted((ci.keys() | release.keys()) - {"release"})
+    computed = [f".github/workflows/{file}: input {name} of package-ci.yml is an expression, which can give a release another "
+                "value than CI; write the value itself"
+                for file, inputs in zip(files, calls) for name in names if "${{" in inputs.get(name, "")]
+    return computed or [
+        f".github/workflows/release.yml: input {name} of package-ci.yml is {release.get(name, 'not set') or 'empty'}, "
+        f"in ci.yml it is {ci.get(name, 'not set') or 'empty'}"
+        for name in names if ci.get(name) != release.get(name)]
 
 
 def _package_ci_inputs(path: str) -> 'dict[str, str] | None':

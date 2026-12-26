@@ -88,7 +88,8 @@ jobs:
 `ci.yml` and `release.yml` pass the same inputs, except `release`, so that a release passes the gates and the systems of
 CI. The [family lint](#the-support-workflows) compares them. It reads a call written as in the example above: keys without
 quotes, each input on a line of its own (a value of more lines as a `|` block), no quote or `#` in any other value, and one
-call per file. It reports a call in another YAML form, as a difference could then go unseen.
+call per file. It reports a call in another YAML form, as a difference could then go unseen, and an expression
+(`${{ ... }}`) as a value: that can be another one in a release, also when both files have the same expression.
 
 ### Repository contract
 

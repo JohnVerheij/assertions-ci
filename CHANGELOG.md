@@ -21,7 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the file. All projects under `src/` must have the same `<Version>`, once, in the form `1.2.0` or `1.2.0-preview.1`, and
   not behind the CHANGELOG. And `ci.yml` and `release.yml` must pass the same inputs to `package-ci.yml`, except `release`,
   so that a release passes the gates and the systems of CI. The lint reads that call in the form the README shows and
-  reports any other YAML form, such as quoted keys, `with: { ... }` or a `>` block.
+  reports any other YAML form, such as quoted keys, `with: { ... }` or a `>` block, and an expression (`${{ ... }}`) as a
+  value, which can be another one in a release.
 - **`test-linux-arm64: true`** in `package-ci.yml` adds `Test (Linux ARM64)`, for a package whose results can differ on an
   ARM processor. It runs the suites without coverage.
 
