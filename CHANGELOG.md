@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   replaces a version. When a tag was replaced after its packages were pushed, nuget.org kept those of the first commit,
   and the GitHub release got those of the second. That is an error now, before anything is published. nuget.org does not
   show a package for some minutes after its push, so the push now skips only a package that this check saw. For any other
-  one that nuget.org has already, the job fails, and passes once nuget.org shows the package of this commit.
+  one that nuget.org has already, the job fails: run it again once nuget.org shows the package.
 - **A release needs a tag that is kept as it is.** `scripts/verify_tag.py` fails when no active ruleset of the repository
   stops moving and deleting the tag. A moved tag could give the GitHub release another commit than its packages, also when
   a release is started again (see [Repository setup for releases](README.md#repository-setup-for-releases)).

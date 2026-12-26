@@ -7,6 +7,7 @@ import io
 import os
 import runpy
 import sys
+import tempfile
 import unittest
 from contextlib import redirect_stdout
 from unittest import mock
@@ -59,7 +60,7 @@ def fetcher(responses: dict):
 
 
 def run_check(responses: dict, *, ref="refs/tags/v0.13.0", sha=COMMIT, expected="0.13.0") -> list[str]:
-    return verify.check(REPO, ref, sha, expected, fetcher(responses))
+    return verify.check(REPO, ref, sha, expected, fetcher(responses))[1]
 
 
 class TagNameTests(unittest.TestCase):
@@ -264,6 +265,20 @@ class MainTests(unittest.TestCase):
         code, stdout = self.run_main(api())
         self.assertEqual(code, 0)
         self.assertIn("tagger: Maintainer", stdout)
+
+    def test_the_output_has_the_commit_also_when_the_run_has_the_tag_object(self):
+        for sha in (COMMIT, TAG_SHA):
+            with self.subTest(sha=sha), tempfile.TemporaryDirectory() as folder:
+                output = os.path.join(folder, "output")
+                self.assertEqual(self.run_main(api(), GITHUB_SHA=sha, GITHUB_OUTPUT=output)[0], 0)
+                with open(output, encoding="utf-8") as handle:
+                    self.assertEqual(handle.read(), f"commit={COMMIT}\n")
+
+    def test_a_failing_check_gives_no_output(self):
+        with tempfile.TemporaryDirectory() as folder:
+            output = os.path.join(folder, "output")
+            self.assertEqual(self.run_main(api(verified=False), GITHUB_OUTPUT=output)[0], 1)
+            self.assertFalse(os.path.exists(output))
 
     def test_failing_check_returns_1_with_an_error_annotation(self):
         code, stdout = self.run_main(api(verified=False, reason="unsigned"))

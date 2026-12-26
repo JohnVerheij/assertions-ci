@@ -1,4 +1,4 @@
-"""Checks that a version that is already on nuget.org was built from the commit of this run.
+"""Checks that a version that is already on nuget.org was built from the commit of this release.
 
 nuget.org never replaces a version, and a push skips one that is there. That makes a re-run of a release safe. But when the
 tag was replaced after its packages were pushed, the packages of the first commit stay on nuget.org, and the GitHub release
@@ -12,7 +12,7 @@ Environment:
   PACKAGE         package name without the .TUnit suffix, for example LogAssertions
   HAS_CORE        'true' when the repository ships the framework-agnostic core package, otherwise 'false'
   VERSION         the version of the packages
-  GITHUB_SHA      the commit the run built
+  COMMIT          the commit the tag points to, as verify_tag.py gives it: GITHUB_SHA can be that of the tag itself
   FLAT_CONTAINER  optional, the flat container base URL (default https://api.nuget.org/v3-flatcontainer/)
   GITHUB_OUTPUT   optional, receives present=<the IDs of the packages that are there, built from this commit>
 Exit code 1 when a package was built from another commit, or does not name one, and when nuget.org cannot be read.
@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import http.client
 import os
+import re
 import sys
 import urllib.error
 import urllib.request
@@ -32,6 +33,7 @@ import http_retry
 from release_version import parse_flag
 
 DEFAULT_FLAT_CONTAINER = "https://api.nuget.org/v3-flatcontainer/"
+COMMIT_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 Fetch = Callable[[str], "bytes | None"]
 
@@ -79,7 +81,9 @@ def check(package_ids: list[str], version: str, commit: str, fetch: Fetch, flat_
 
 def main(fetch: Fetch = http_fetch) -> int:
     try:
-        package, version, commit = (os.environ[name] for name in ("PACKAGE", "VERSION", "GITHUB_SHA"))
+        package, version, commit = (os.environ[name] for name in ("PACKAGE", "VERSION", "COMMIT"))
+        if not COMMIT_RE.fullmatch(commit):
+            raise ValueError(f"COMMIT must be the full hash of a commit, got '{commit}'")
         core = [package] if parse_flag("HAS_CORE", os.environ.get("HAS_CORE", "true")) else []
         flat_container = os.environ.get("FLAT_CONTAINER", "").strip() or DEFAULT_FLAT_CONTAINER
         present, problems = check([*core, f"{package}.TUnit"], version, commit, fetch, flat_container)

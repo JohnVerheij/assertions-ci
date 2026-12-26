@@ -55,6 +55,7 @@ runs:
     - name: Verify tag
       # A signed, annotated tag v<version> that still points to the commit this run built, on the default branch, and that
       # a ruleset keeps as it is.
+      id: tag
       shell: bash
       env:
         GITHUB_TOKEN: ${{ github.token }}
@@ -117,6 +118,7 @@ runs:
         PACKAGE: ${{ inputs.package }}
         HAS_CORE: ${{ inputs.has-core }}
         VERSION: ${{ inputs.version }}
+        COMMIT: ${{ steps.tag.outputs.commit }}
       run: python3 "$GITHUB_ACTION_PATH/../../../scripts/published_version.py"
 
     - name: Attest build provenance

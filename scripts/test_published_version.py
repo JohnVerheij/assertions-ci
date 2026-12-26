@@ -27,7 +27,7 @@ def nuspec(commit: str | None, namespace: str = ' xmlns="http://schemas.microsof
 
 
 def run(published: dict[str, bytes], **changes: str | None) -> tuple[int, str]:
-    env = {"PACKAGE": "LogAssertions", "HAS_CORE": "true", "VERSION": "1.2.0-RC.1", "GITHUB_SHA": COMMIT} | changes
+    env = {"PACKAGE": "LogAssertions", "HAS_CORE": "true", "VERSION": "1.2.0-RC.1", "COMMIT": COMMIT} | changes
     out = io.StringIO()
     with mock.patch.dict(os.environ, {name: value for name, value in env.items() if value is not None}, clear=True), redirect_stdout(out):
         code = gate.main(published.get)
@@ -91,18 +91,18 @@ class MainTests(unittest.TestCase):
         self.assertIn("::error::Could not compare the packages with nuget.org: ", text)
         for error in (OSError("line 1\nline 2"), http.client.IncompleteRead(b"")):
             out = io.StringIO()
-            with self.subTest(error=error), mock.patch.dict(os.environ, {"PACKAGE": "A", "VERSION": "1.0.0", "GITHUB_SHA": COMMIT}, clear=True), \
+            with self.subTest(error=error), mock.patch.dict(os.environ, {"PACKAGE": "A", "VERSION": "1.0.0", "COMMIT": COMMIT}, clear=True), \
                     redirect_stdout(out):
                 self.assertEqual(gate.main(mock.Mock(side_effect=error)), 1)
                 self.assertEqual(out.getvalue().count("\n"), 1)
 
     def test_a_wrong_environment_fails(self):
-        for changes in ({"HAS_CORE": "yes"}, {"GITHUB_SHA": None}):
+        for changes in ({"HAS_CORE": "yes"}, {"COMMIT": None}, {"COMMIT": ""}, {"COMMIT": "main"}, {"COMMIT": COMMIT[1:]}):
             with self.subTest(changes=changes):
                 self.assertEqual(run({}, **changes)[0], 1)
 
     def test_runs_as_a_script(self):
-        env = {"PACKAGE": "LogAssertions", "VERSION": "1.2.0-rc.1", "GITHUB_SHA": COMMIT}
+        env = {"PACKAGE": "LogAssertions", "VERSION": "1.2.0-rc.1", "COMMIT": COMMIT}
         with mock.patch.dict(os.environ, env, clear=True), mock.patch("http_retry.read", return_value=nuspec(COMMIT)) as read, \
                 redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as stop:
             runpy.run_path(gate.__file__, run_name="__main__")

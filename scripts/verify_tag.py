@@ -16,6 +16,7 @@ Environment:
   GITHUB_TOKEN       optional, token for the API (read access is enough)
   EXPECTED_VERSION   optional; when set, the tag must be v<EXPECTED_VERSION>
   GITHUB_API_URL     optional, default https://api.github.com
+  GITHUB_OUTPUT      optional, receives commit=<the commit the tag points to>
 Exit code 1 when a check fails.
 """
 
@@ -128,7 +129,8 @@ def keeping_rulesets(repo: str, ref: str, fetch: Fetch) -> list[str]:
     return names
 
 
-def check(repo: str, ref: str, sha: str, expected_version: str, fetch: Fetch) -> list[str]:
+def check(repo: str, ref: str, sha: str, expected_version: str, fetch: Fetch) -> tuple[str, list[str]]:
+    """Checks the tag; returns the commit it points to, and what to print."""
     tag = tag_name(ref, expected_version)
     quoted = urllib.parse.quote(tag, safe="")
     ref_path = f"/repos/{repo}/git/ref/tags/{quoted}"
@@ -155,7 +157,7 @@ def check(repo: str, ref: str, sha: str, expected_version: str, fetch: Fetch) ->
         raise ValueError(f"{tag} was moved during this check")
 
     tagger = tag_object.get("tagger") or {}
-    return [
+    return commit, [
         f"{tag}: annotated tag, signature verified ({verification.get('reason')})",
         f"tagger: {tagger.get('name')} at {tagger.get('date')}",
         f"commit {commit} is on {default_branch}",
@@ -171,12 +173,16 @@ def main(fetch: Fetch | None = None) -> int:
         if fetch is None:
             fetch = api_fetcher(os.environ.get("GITHUB_API_URL", "https://api.github.com"),
                                 os.environ.get("GITHUB_TOKEN", ""))
-        lines = check(repo, ref, sha, os.environ.get("EXPECTED_VERSION", ""), fetch)
+        commit, lines = check(repo, ref, sha, os.environ.get("EXPECTED_VERSION", ""), fetch)
     except (KeyError, OSError, ValueError, http.client.HTTPException) as error:
         print(f"::error::{error}")
         return 1
     for line in lines:
         print(line)
+    output = os.environ.get("GITHUB_OUTPUT")
+    if output:
+        with open(output, "a", encoding="utf-8") as handle:
+            handle.write(f"commit={commit}\n")
     return 0
 
 
