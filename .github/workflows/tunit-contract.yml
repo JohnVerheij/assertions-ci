@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   contract:
-    name: TUnit contract (${{ matrix.framework }})
+    name: TUnit contract (${{ matrix.framework }}, Linux x64)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:

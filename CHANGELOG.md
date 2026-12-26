@@ -7,6 +7,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Reads from the network are tried again.** The dependency minimum gate and the check of a release's tag read
+  nuget.org and GitHub, and one busy answer (HTTP 408, 429 or 5xx) or broken connection used to count as a failure.
+  They now try three more times, after 5, 15 and 30 seconds (`scripts/http_retry.py`). As that can take minutes,
+  `scripts/verify_tag.py` reads the tag once more at the end, and fails when it was moved in the meantime.
+- **A release compares its version with nuget.org** (`scripts/published_version.py`, in `package-publish`). nuget.org never
+  replaces a version. When a tag was replaced after its packages were pushed, nuget.org kept those of the first commit,
+  and the GitHub release got those of the second. That is an error now, before anything is published. nuget.org does not
+  show a package for some minutes after its push, so the push now skips only a package that this check saw. For any other
+  one that nuget.org has already, the job fails: run it again once nuget.org shows the package.
+- **A release needs a tag that is kept as it is.** `scripts/verify_tag.py` fails when no active ruleset of the repository
+  stops moving and deleting the tag. A moved tag could give the GitHub release another commit than its packages, also when
+  a release is started again (see [Repository setup for releases](README.md#repository-setup-for-releases)).
+- **The NuGet package validation runs again** when all it reports is addresses that gave no answer for a moment, such
+  as a source file on GitHub (HTTP 503): after 15, 30 and 60 seconds, with no new run after five minutes. A missing
+  source file (HTTP 404) and any other error still fail at once. A project or repository page that cannot be read runs
+  again too, as the tool does not say why; when that does not help, the error says to check the address.
+- **Three lint checks for a release.** The `[unreleased]` link of the CHANGELOG must compare from the newest version in
+  the file. All projects under `src/` must have the same `<Version>`, once, in the form `1.2.0` or `1.2.0-preview.1`, and
+  not behind the CHANGELOG. And `ci.yml` and `release.yml` must pass the same inputs to `package-ci.yml`, except `release`,
+  so that a release passes the gates and the systems of CI. The lint reads that call in the form the README shows and
+  reports any other YAML form, such as quoted keys, `with: { ... }` or a `>` block, and an expression (`${{ ... }}`) as a
+  value, which can be another one in a release. Only the `uses:` line of the call and comment lines may name
+  `package-ci.yml`: any other line with that name is reported too, as it could be a call in another form. When only one of
+  the two files has the call, also because the other one is missing, that is reported as well.
+- **`test-linux-arm64: true`** in `package-ci.yml` adds `Test (Linux ARM64)`, for a package whose results can differ on an
+  ARM processor. It runs the suites without coverage.
+
+### Changed
+
+- **Every system is turned on in the same way.** The suites always run on Linux x64 and Windows x64, and on any other
+  system when its own input is `true`. `test-macos-arm64`, `false` unless a package sets it, replaces `test-macos`, which
+  was `true` unless a package turned it off. A package that tested on macOS by default must now ask for it.
+- **The jobs name their system and processor**: `Build, test & pack (Linux x64)`, `Test (Windows x64)`,
+  `Test (macOS ARM64)`, `Test (Linux ARM64)` and `TUnit contract (Linux x64)`. A ruleset that requires the old names must
+  require the new ones. The test jobs of this repository are renamed in the same way.
+- **`expected-package-files`** looks in every packed package, where it looked in the adapter package only. A package whose
+  analyzers are in its core package can now have them checked too. A file such as `build/<package>.targets` must be in the
+  package of that name, as NuGet imports it from no other (`scripts/package_files.py`).
+- **The version gate of a release** reads `<Version>` as a property only: one inside a `PackageReference` no longer counts.
+  A property inside a `<Choose>` does, and so does an empty one: after another `<Version>` it takes that version away. A
+  project file with the XML namespace of MSBuild is read too.
+- **`scripts/nuget_validation.py`** replaces `nuget_validation_report.py`: it runs the tool itself instead of reading
+  the file the tool wrote.
+
 ## [1.15.0] - 2026-12-22: coverage from Windows and macOS, and an optional macOS job
 
 Minor release. A package repository adopts it through Renovate's update of its pins and changes nothing else (see

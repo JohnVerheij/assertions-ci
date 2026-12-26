@@ -30,11 +30,20 @@ def parse_flag(name: str, value: str) -> bool:
     return value == "true"
 
 
-def read_version(csproj_path: str) -> str:
+def declared_versions(csproj_path: str) -> list[str]:
+    """The <Version> properties of a project file in any <PropertyGroup>, also one in a <Choose>, with or without the XML
+    namespace of MSBuild. An empty one counts, as an empty text: after another one it takes that version away, and the
+    package gets 1.0.0. The <Version> of a package reference is no property of the project."""
     root = ET.parse(csproj_path).getroot()
-    versions = [element.text.strip() for element in root.iter("Version") if element.text and element.text.strip()]
+    return [(prop.text or "").strip() for group in root.findall(".//{*}PropertyGroup") for prop in group.findall("{*}Version")]
+
+
+def read_version(csproj_path: str) -> str:
+    versions = declared_versions(csproj_path)
     if len(versions) != 1:
         raise ValueError(f"{csproj_path}: expected exactly one <Version>, found {len(versions)}")
+    if not versions[0]:
+        raise ValueError(f"{csproj_path}: the <Version> is empty")
     return versions[0]
 
 

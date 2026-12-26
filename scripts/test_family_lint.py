@@ -200,6 +200,23 @@ class ChangelogTests(_Base):
         )
         self.assertTrue(_matches(self.changelog(text), "should target 'HEAD'"))
 
+    def test_unreleased_footer_that_misses_the_newest_version_flagged(self):
+        text = VALID.replace("compare/v1.1.0...HEAD", "compare/v1.0.0...HEAD")
+        self.assertEqual(self.changelog(text), ["L15: footer [unreleased] should compare from the newest version, "
+                                                "'v1.1.0...HEAD': 'https://example.com/compare/v1.0.0...HEAD'"])
+
+    def test_unreleased_footer_of_a_longer_version_flagged(self):
+        text = VALID.replace("compare/v1.1.0...HEAD", "compare/v11.1.0...HEAD")
+        self.assertTrue(_matches(self.changelog(text), "should compare from the newest version, 'v1.1.0...HEAD'"))
+
+    def test_unreleased_footer_after_a_release_of_previews_flagged(self):
+        text = RELEASED.replace("compare/v1.2.0...HEAD", "compare/v1.2.0-preview.2...HEAD")
+        self.assertTrue(_matches(self.changelog(text), "should compare from the newest version, 'v1.2.0...HEAD'"))
+
+    def test_unreleased_footer_before_the_first_version_is_fine(self):
+        text = "# Changelog\n\n## [Unreleased]\n\n[unreleased]: https://example.com/commits/HEAD\n"
+        self.assertEqual(self.changelog(text), [])
+
     def test_version_section_without_footer_flagged(self):
         text = VALID.replace("[1.0.0]: https://example.com/releases/tag/v1.0.0\n", "")
         self.assertTrue(_matches(self.changelog(text), "[1.0.0] version section has no footer link"))
@@ -249,6 +266,342 @@ def _write(root, name, text):
     with open(path, "w", encoding="utf-8", newline="\n") as handle:
         handle.write(text)
     return name
+
+
+class VersionTests(_Base):
+    def repo(self, *versions, changelog=VALID):
+        for number, version in enumerate(versions):
+            body = "" if version is None else f"<Version>{version}</Version>"
+            _write(self.dir, f"src/P{number}/P{number}.csproj", f"<Project><PropertyGroup>{body}</PropertyGroup></Project>")
+        if changelog is not None:
+            _write(self.dir, "CHANGELOG.md", changelog)
+        return fl.lint_versions(self.dir)
+
+    def test_the_same_version_everywhere_is_fine(self):
+        self.assertEqual(self.repo("1.1.0", "1.1.0", "1.1.0"), [])
+
+    def test_a_project_left_at_the_last_version_flagged(self):
+        self.assertEqual(self.repo("1.1.0", "1.0.0", "1.1.0"),
+                         ["src: the projects differ in <Version>: 1.1.0 in P0.csproj, P2.csproj; 1.0.0 in P1.csproj"])
+
+    def test_a_project_without_a_version_flagged(self):
+        self.assertEqual(self.repo("1.1.0", None), ["src: the projects differ in <Version>: 1.1.0 in P0.csproj; none in P1.csproj"])
+
+    def test_an_empty_version_flagged(self):
+        self.assertEqual(self.repo("1.1.0", ""), ["src: the projects differ in <Version>: 1.1.0 in P0.csproj; empty in P1.csproj"])
+        project = "<Project><PropertyGroup><Version>1.1.0</Version><Version/></PropertyGroup></Project>"
+        _write(self.dir, "src/P1/P1.csproj", project)
+        self.assertEqual(self.repo("1.1.0"), ["src: P1.csproj has more than one <Version>: 1.1.0, empty"])
+
+    def test_a_project_with_two_versions_flagged(self):
+        project = "<Project><PropertyGroup><Version>1.1.0</Version><Version>1.0.0</Version></PropertyGroup></Project>"
+        for name in ("P1", "P2"):
+            _write(self.dir, f"src/{name}/{name}.csproj", project)
+        self.assertEqual(self.repo("1.1.0"), ["src: P1.csproj has more than one <Version>: 1.1.0, 1.0.0",
+                                              "src: P2.csproj has more than one <Version>: 1.1.0, 1.0.0"])
+
+    def test_a_version_in_a_comment_does_not_count(self):
+        _write(self.dir, "src/P2/P2.csproj", "<Project><!-- <Version>1.0.0</Version> --><PropertyGroup><Version> 1.1.0 </Version></PropertyGroup></Project>")
+        self.assertEqual(self.repo("1.1.0", "1.1.0"), [])
+
+    def test_every_way_to_write_the_property_counts(self):
+        for number, project in enumerate((
+            '<Project><PropertyGroup><Version >1.1.0</Version></PropertyGroup></Project>',
+            '<Project><PropertyGroup><Version Condition="">1.1.0</Version></PropertyGroup></Project>',
+            '<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003"><PropertyGroup><Version>1.1.0</Version></PropertyGroup></Project>',
+        ), start=5):
+            _write(self.dir, f"src/P{number}/P{number}.csproj", project)
+        self.assertEqual(self.repo("1.1.0"), [])
+
+    def test_the_version_of_a_package_reference_does_not_count(self):
+        _write(self.dir, "src/P1/P1.csproj", '<Project><ItemGroup><PackageReference Include="A"><Version>1.1.0</Version></PackageReference></ItemGroup></Project>')
+        self.assertEqual(self.repo("1.1.0"), ["src: the projects differ in <Version>: 1.1.0 in P0.csproj; none in P1.csproj"])
+
+    def test_a_project_that_is_not_xml_has_no_version(self):
+        _write(self.dir, "src/P1/P1.csproj", "<Project><PropertyGroup><Version>1.1.0</Version>")
+        self.assertEqual(self.repo("1.1.0"), ["src: the projects differ in <Version>: 1.1.0 in P0.csproj; none in P1.csproj"])
+
+    def test_projects_behind_the_changelog_flagged(self):
+        self.assertEqual(self.repo("1.0.0", "1.0.0"), ["src: <Version> is 1.0.0, and CHANGELOG.md has a section for 1.1.0"])
+
+    def test_a_preview_behind_its_release_flagged(self):
+        self.assertEqual(self.repo("1.2.0-preview.2", changelog=RELEASED),
+                         ["src: <Version> is 1.2.0-preview.2, and CHANGELOG.md has a section for 1.2.0"])
+
+    def test_projects_ahead_of_the_changelog_are_fine(self):
+        self.assertEqual(self.repo("1.2.0", "1.2.0"), [])
+
+    def test_without_a_changelog_only_the_projects_are_compared(self):
+        self.assertEqual(self.repo("1.0.0", "1.0.0", changelog=None), [])
+
+    def test_a_version_in_another_form_flagged(self):
+        for version in ("$(FamilyVersion)", None, "1.2", "1.2.0-rc.1", "1.2.0-preview", "1.2.0-preview.0", "1.2.0.1"):
+            with self.subTest(version=version):
+                self.assertEqual(self.repo(version, version),
+                                 [f"src: <Version> is {version or 'none'}, and a release needs one such as 1.2.0 or 1.2.0-preview.1"])
+
+    def test_a_repository_without_projects_is_fine(self):
+        self.assertEqual(self.repo(), [])
+
+
+CI = """name: CI
+jobs:
+  other:
+    runs-on: ubuntu-latest
+    with:
+      package: Unrelated
+  ci:
+    # The gates.
+    uses: JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@{sha} # v1.2.3
+    with:
+      package: GrpcAssertions
+      expected-package-files: |
+        build/A.targets
+        buildTransitive/A.targets
+      readme-samples: enforce
+
+      test-macos-arm64: true   # own code for macOS
+    permissions:
+      contents: read
+  last:
+    runs-on: ubuntu-latest
+"""
+RELEASE = """name: Release
+jobs:
+  build:
+    with:
+      readme-samples: 'enforce'
+      package: GrpcAssertions
+      test-macos-arm64: true
+      expected-package-files: |
+        build/A.targets
+        buildTransitive/A.targets
+      release: true
+    uses: JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@{sha} # v1.2.3
+"""
+
+
+class WorkflowInputTests(_Base):
+    def workflows(self, ci=CI, release=RELEASE):
+        for name, text in (("ci.yml", ci), ("release.yml", release)):
+            if text is not None:
+                _write(self.dir, f".github/workflows/{name}", text)
+        return fl.lint_workflows(self.dir)
+
+    def test_the_same_inputs_are_fine_in_any_order_with_or_without_comments_and_quotes(self):
+        self.assertEqual(self.workflows(), [])
+
+    def test_a_system_that_only_ci_tests_flagged(self):
+        self.assertEqual(self.workflows(release=RELEASE.replace("      test-macos-arm64: true\n", "")),
+                         [".github/workflows/release.yml: input test-macos-arm64 of package-ci.yml is not set, in ci.yml it is true"])
+
+    def test_an_input_that_only_the_release_has_flagged(self):
+        self.assertEqual(self.workflows(ci=CI.replace("      readme-samples: enforce\n", "")),
+                         [".github/workflows/release.yml: input readme-samples of package-ci.yml is enforce, in ci.yml it is not set"])
+
+    def test_another_line_in_a_value_flagged(self):
+        self.assertEqual(self.workflows(release=RELEASE.replace("        buildTransitive/A.targets\n", "")),
+                         [".github/workflows/release.yml: input expected-package-files of package-ci.yml is | ['build/A.targets'], "
+                          "in ci.yml it is | ['build/A.targets', 'buildTransitive/A.targets']"])
+
+    def test_a_number_sign_in_a_block_value_is_part_of_it(self):
+        for line in ("        # buildTransitive/A.targets\n", "        buildTransitive/A.targets # both\n"):
+            with self.subTest(line=line):
+                value = line.strip()
+                self.assertEqual(self.workflows(release=RELEASE.replace("        buildTransitive/A.targets\n", line)),
+                                 [f".github/workflows/release.yml: input expected-package-files of package-ci.yml is | ['build/A.targets', '{value}'], "
+                                  "in ci.yml it is | ['build/A.targets', 'buildTransitive/A.targets']"])
+
+    def test_a_comment_that_ends_a_block_value_is_no_part_of_it(self):
+        for line in ("       # one space less than the value\n", "      # as deep as the inputs\n", "# at the start\n"):
+            with self.subTest(line=line):
+                self.assertEqual(self.workflows(release=RELEASE.replace("      release: true\n", line + "      release: true\n")), [])
+
+    def test_a_comment_after_the_one_that_ends_a_block_value_is_no_part_of_it(self):
+        comments = "      # not shipped yet:\n        # build/B.targets\n"
+        self.assertEqual(self.workflows(release=RELEASE.replace("      release: true\n", comments + "      release: true\n")), [])
+
+    def test_a_boolean_in_quotes_is_text(self):
+        for value in ("'true'", '"true"', "'false'", '"false"', "'True'", '"FALSE"'):
+            with self.subTest(value=value):
+                plain = value[1:-1].lower()
+                self.assertEqual(self.workflows(ci=CI.replace("arm64: true", f"arm64: {plain}"),
+                                                release=RELEASE.replace("arm64: true", f"arm64: {value}")),
+                                 [f".github/workflows/release.yml: input test-macos-arm64 of package-ci.yml is '{value[1:-1]}', in ci.yml it is {plain}"])
+
+    def test_a_boolean_can_be_written_in_three_ways(self):
+        for yes, no in (("true", "false"), ("True", "False"), ("TRUE", "FALSE")):
+            with self.subTest(yes=yes):
+                self.assertEqual(self.workflows(release=RELEASE.replace("arm64: true", f"arm64: {yes}")), [])
+                self.assertEqual(self.workflows(release=RELEASE.replace("arm64: true", f"arm64: {no}")),
+                                 [".github/workflows/release.yml: input test-macos-arm64 of package-ci.yml is false, in ci.yml it is true"])
+
+    def test_the_indentation_of_a_block_value_does_not_count(self):
+        ci = CI.replace("      readme-samples: enforce\n", "      license-allowlist: |\n        A=MIT\n        B=MIT\n        C=MIT\n      readme-samples: enforce\n")
+        release = RELEASE.replace("        build", "          build").replace(
+            "      release: true\n", "      license-allowlist: |\n       A=MIT\n         B=MIT\n       C=MIT\n      release: true\n")
+        self.assertEqual(self.workflows(ci=ci, release=release), [])
+
+    def test_two_paths_on_one_line_are_not_two_lines(self):
+        release = RELEASE.replace("build/A.targets\n        build", "build/A.targets build")
+        self.assertEqual(self.workflows(release=release),
+                         [".github/workflows/release.yml: input expected-package-files of package-ci.yml is "
+                          "| ['build/A.targets buildTransitive/A.targets'], in ci.yml it is | ['build/A.targets', 'buildTransitive/A.targets']"])
+
+    def test_a_block_value_is_not_a_text_that_looks_like_one(self):
+        ci, release = (text.replace("      package: ", "      license-allowlist: |\n        A=MIT\n      package: ") for text in (CI, RELEASE))
+        for value, shown in (("'| A=MIT'", "| A=MIT"), ('"| [A=MIT]"', "| [A=MIT]"), ("|\n        A=MIT\n        | A=MIT", "| ['A=MIT', '| A=MIT']"),
+                             ("|\n        A=MIT | A=MIT", "| ['A=MIT | A=MIT']"), ("|-\n        A=MIT", "|- ['A=MIT']")):
+            with self.subTest(value=value):
+                self.assertEqual(self.workflows(ci=ci, release=release.replace("|\n        A=MIT", value)),
+                                 [f".github/workflows/release.yml: input license-allowlist of package-ci.yml is {shown}, in ci.yml it is | ['A=MIT']"])
+
+    def test_a_call_without_inputs_has_none(self):
+        call = "jobs:\n  build:\n    uses: JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@{sha}\n"
+        self.assertEqual(self.workflows(ci=call, release=call), [])
+        self.assertEqual(self.workflows(ci=call + "    with:\n", release=call), [])
+
+    def test_the_inputs_of_another_job_do_not_count(self):
+        call = "jobs:\n  build:\n    uses: JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@{sha}\n"
+        other = "  other:\n    runs-on: ubuntu-latest\n    with:\n      package: Unrelated\n"
+        self.assertEqual(self.workflows(ci=call + other, release=call), [])
+        self.assertEqual(self.workflows(ci=call.replace("  build:\n", other + "  build:\n"), release=call), [])
+
+    def test_comments_and_lists_in_the_job_are_fine(self):
+        release = (RELEASE.replace("    with:\n", "    needs:\n    - gate\n# At the start of the line.\n    with:   # as in ci.yml\n# Another.\n")
+                   .replace("      release: true\n", "      release: true   # the \"only\" difference\n    # uses: a/package-ci.yml@v1\n"))
+        self.assertEqual(self.workflows(release=release), [])
+
+    def test_a_comment_that_names_the_workflow_is_not_a_call(self):
+        for text in (
+            "# uses: a/package-ci.yml@v1\n",
+            "    # As package-ci.yml, which has no such step.\n    runs-on: ubuntu-latest\n",
+            "    steps:\n      - run: |\n          # uses: a/package-ci.yml@v1\n          echo\n",
+        ):
+            with self.subTest(text=text):
+                other = "  other:\n" + text
+                self.assertEqual(self.workflows(ci=CI + other, release=RELEASE.replace("jobs:\n", "jobs:\n" + other)), [])
+
+    def test_another_line_that_names_the_workflow_flagged(self):
+        for text in (
+            "    uses: JohnVerheij/assertions-ci/.github/workflows/package-lint.yml@{sha} # as package-ci.yml\n",
+            "    name: As a/package-ci.yml@v1\n",
+            "    name: echo \"x # uses: a/package-ci.yml@v1 \"\n",
+            "    name: the first line\n      a/package-ci.yml@v1\n",
+            "    env: { CALL: a/package-ci.yml@v1 }\n",
+            "    steps:\n      - run: echo uses a/package-ci.yml@v1\n",
+            "    steps:\n      - run: |\n          cat package-ci.yml\n",
+        ):
+            with self.subTest(text=text):
+                other = "  other:\n" + text
+                for release in (RELEASE.replace("jobs:\n", "jobs:\n" + other), "jobs:\n" + other):
+                    self.assertEqual(self.workflows(release=release), [f".github/workflows/release.yml: {fl.UNREADABLE_CALL}"])
+
+    def test_an_expression_flagged_also_when_both_have_it(self):
+        value = "${{ github.event_name == github.ref_name }}"
+        error = ("input test-macos-arm64 of package-ci.yml is an expression, which can give a release another value than CI; "
+                 "write the value itself")
+        ci, release = (text.replace("arm64: true", f"arm64: {value}") for text in (CI, RELEASE))
+        self.assertEqual(self.workflows(ci=ci, release=release),
+                         [f".github/workflows/ci.yml: {error}", f".github/workflows/release.yml: {error}"])
+        self.assertEqual(self.workflows(ci=ci), [f".github/workflows/ci.yml: {error}"])
+        self.assertEqual(self.workflows(release=release), [f".github/workflows/release.yml: {error}"])
+
+    def test_an_expression_in_a_block_value_flagged(self):
+        self.assertEqual(self.workflows(release=RELEASE.replace("        build/A.targets\n", "        ${{ vars.FILES }}\n")),
+                         [".github/workflows/release.yml: input expected-package-files of package-ci.yml is an expression, which "
+                          "can give a release another value than CI; write the value itself"])
+
+    def test_the_input_release_can_be_an_expression(self):
+        self.assertEqual(self.workflows(release=RELEASE.replace("release: true", "release: ${{ github.ref_type == github.ref }}")), [])
+
+    def test_an_empty_value_is_not_the_same_as_no_input(self):
+        self.assertEqual(self.workflows(release=RELEASE.replace("'enforce'", "''")),
+                         [".github/workflows/release.yml: input readme-samples of package-ci.yml is empty, in ci.yml it is enforce"])
+
+    def test_a_block_value_without_lines_is_empty(self):
+        ci = CI.replace("      readme-samples:", "      license-allowlist: |\n      readme-samples:")
+        self.assertEqual(self.workflows(ci=ci, release=RELEASE.replace("      release: true\n", "      license-allowlist: ''\n      release: true\n")), [])
+
+    def test_a_call_in_another_form_flagged(self):
+        start, end = RELEASE.index("    with:"), RELEASE.index("    uses:")
+        quoted = RELEASE.replace("uses: JohnVerheij", 'uses: "JohnVerheij').replace("@{sha}", '@{sha}"')
+        for release in (
+            quoted,
+            RELEASE.replace("    uses:", '    "uses":'),
+            RELEASE.replace("uses: JohnVerheij/", "uses: JohnVerheij#/"),
+            RELEASE.replace("uses: JohnVerheij/", "uses : JohnVerheij/"),
+            RELEASE.replace("uses: JohnVerheij/", "? uses\n    : JohnVerheij/"),
+            RELEASE.replace("uses: JohnVerheij/", "!!str uses: JohnVerheij/"),
+            RELEASE.replace("uses: JohnVerheij/", "&key uses: JohnVerheij/"),
+            RELEASE.replace("uses: JohnVerheij/", '"\\u0075ses": JohnVerheij/'),
+            RELEASE.replace("uses: JohnVerheij/", "uses: &call JohnVerheij/"),
+            RELEASE.replace("uses: JohnVerheij/", "uses: JohnVerheij/assertions-ci/\\\n      JohnVerheij/"),
+            RELEASE.replace("uses: JohnVerheij/", "uses:   # the call\n      JohnVerheij/"),
+            RELEASE.replace("uses: JohnVerheij/", "uses: >-\n      JohnVerheij/"),
+            RELEASE.replace("uses: JohnVerheij/", "uses: |\n      JohnVerheij/"),
+            RELEASE.replace("uses: JohnVerheij/", "uses:\n      >-\n        JohnVerheij/"),
+            RELEASE.replace("    uses:", '    if: |\n      true\n    "uses":'),
+            RELEASE.replace("jobs:\n", "env:\n  CALL: &call JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@{sha}\njobs:\n")
+            .replace("uses: JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@{sha}", "uses: *call"),
+            RELEASE.replace("jobs:\n", "env:\n  CALL: &-call JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@{sha}\njobs:\n")
+            .replace("    uses: JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@{sha}", "    uses: *-call"),
+            "jobs:\n  build: { uses: JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@{sha}, with: { release: true } }\n",
+            "jobs:\n  build: { with: { release: true }, 'uses': \"JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@{sha}\" }\n",
+            'jobs:\n  build: {"uses":"JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@{sha}"}\n',
+            'jobs:\n  build: {"name":"Build","uses":"JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@{sha}"}\n',
+            'jobs:\n  build: { name: "A #1", \'uses\':"JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@{sha}" }\n',
+            'jobs:\n  build: {\n    name: Build, "uses":"JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@{sha}" }\n',
+            'jobs:\n  build: { name: Build, "\\x75ses": "JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@{sha}" }\n',
+            "env: { &key uses : x }\njobs:\n  build: { name: Build, *key : JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@{sha} }\n",
+            "env: { CALL: &call JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@{sha} }\njobs:\n  build:\n    uses: *call\n",
+            RELEASE[:start] + "    with: { package: GrpcAssertions, release: true }\n" + RELEASE[end:],
+            RELEASE[:start] + "    with: *inputs\n" + RELEASE[end:],
+            RELEASE.replace("    with:", '    "with":'),
+            RELEASE.replace("    with:", "    with :"),
+            RELEASE.replace("      package:", '      "package":'),
+            RELEASE.replace("'enforce'", "'enforce #1'"),
+            RELEASE.replace("'enforce'", '"'),
+            RELEASE.replace("'enforce'", "'enforce\""),
+            RELEASE.replace("'enforce'", "enforce#1"),
+            RELEASE.replace("'enforce'", '"enf\\x6frce"'),
+            RELEASE.replace("'enforce'", "*mode"),
+            RELEASE.replace("'enforce'", "[enforce]"),
+            RELEASE.replace("      package: GrpcAssertions\n", "      package:\n        GrpcAssertions\n"),
+            RELEASE.replace("      package: GrpcAssertions\n", "      package: Grpc\n        Assertions\n"),
+            RELEASE.replace("'enforce'", "'enf\norce'"),
+            RELEASE.replace("files: |\n", "files: |2\n"),
+            RELEASE.replace("files: |\n", "files: >\n"),
+            RELEASE.replace("      release: true\n", "      # the end of the value\n        build/B.targets\n      release: true\n"),
+            RELEASE.replace("  build:\n", "  build: &build\n"),
+            RELEASE[RELEASE.index("    with:"):] + "  last:\n",
+            RELEASE + RELEASE[RELEASE.index("  build:"):].replace("build:", "second:").replace("GrpcAssertions", "Other"),
+        ):
+            with self.subTest(release=release):
+                self.assertNotEqual(release, RELEASE)
+                self.assertEqual(self.workflows(release=release), [f".github/workflows/release.yml: {fl.UNREADABLE_CALL}"])
+        self.assertEqual(self.workflows(ci=quoted), [f".github/workflows/ci.yml: {fl.UNREADABLE_CALL}"])
+
+    def test_more_spaces_after_uses_are_fine(self):
+        self.assertEqual(self.workflows(release=RELEASE.replace("uses: ", "uses:   ")), [])
+
+    def test_a_repository_without_the_workflows_or_without_a_call_is_fine(self):
+        self.assertEqual(self.workflows(ci=None, release=None), [])
+        self.assertEqual(self.workflows(ci=None, release="jobs:\n"), [])
+        self.assertEqual(self.workflows(ci="jobs:\n", release="jobs:\n"), [])
+
+    def test_a_missing_workflow_flagged_when_the_other_one_has_a_call(self):
+        for present, missing in (("ci", "release"), ("release", "ci")):
+            with self.subTest(missing=missing), tempfile.TemporaryDirectory() as folder:
+                _write(folder, f".github/workflows/{present}.yml", CI)
+                self.assertEqual(fl.lint_workflows(folder),
+                                 [f".github/workflows/{missing}.yml: no call of package-ci.yml, while {present}.yml has one"])
+
+    def test_only_one_workflow_with_a_call_flagged(self):
+        self.assertEqual(self.workflows(release="jobs:\n"),
+                         [".github/workflows/release.yml: no call of package-ci.yml, while ci.yml has one"])
+        self.assertEqual(self.workflows(ci=CI.replace("package-ci", '"package\\x2dci"')),
+                         [".github/workflows/ci.yml: no call of package-ci.yml, while release.yml has one"])
 
 
 class SpellingTests(_Base):
@@ -422,6 +775,13 @@ class ReadmeFactsTests(_Base):
     def test_security_old_first_row_flagged(self):
         issues = self.repo(security=SECURITY.replace("`0.4.x`", "`0.3.x`", 1))
         self.assertEqual(issues, ["SECURITY.md: first supported version line is 0.3.x, the package version is 0.4.x"])
+
+    def test_security_reads_the_version_as_the_version_gate_does(self):
+        project = ('<Project><!-- <Version>1.0.0</Version> --><ItemGroup><PackageReference Include="A"><Version>2.0.0</Version>'
+                   '</PackageReference></ItemGroup><PropertyGroup Condition=""><Version> 0.{}.0 </Version></PropertyGroup></Project>')
+        self.assertEqual(self.repo(csproj=project.format(4)), [])
+        self.assertEqual(self.repo(csproj=project.format(5)),
+                         ["SECURITY.md: first supported version line is 0.4.x, the package version is 0.5.x"])
 
     def test_security_of_a_preview_names_the_latest_release(self):
         preview = "<Project><PropertyGroup><Version>0.5.0-preview.1</Version></PropertyGroup></Project>"
@@ -658,6 +1018,16 @@ class MainTests(_Base):
     def test_conforming_repo_exits_zero(self):
         _write(self.dir, "CHANGELOG.md", VALID)
         self.assertEqual(fl.main(["family_lint.py", self.dir]), 0)
+
+    def test_other_inputs_in_the_release_exit_one(self):
+        _write(self.dir, ".github/workflows/ci.yml", CI)
+        _write(self.dir, ".github/workflows/release.yml", RELEASE.replace("enforce", "report"))
+        self.assertEqual(fl.main(["family_lint.py", self.dir]), 1)
+
+    def test_another_version_in_a_project_exits_one(self):
+        for name, version in (("P1", "1.1.0"), ("P2", "1.0.0")):
+            _write(self.dir, f"src/{name}/{name}.csproj", f"<Project><PropertyGroup><Version>{version}</Version></PropertyGroup></Project>")
+        self.assertEqual(fl.main(["family_lint.py", self.dir]), 1)
 
     def test_violation_exits_one(self):
         _write(self.dir, "CHANGELOG.md", VALID)

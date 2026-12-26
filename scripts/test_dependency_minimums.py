@@ -85,9 +85,17 @@ class HttpTests(unittest.TestCase):
             self.assertEqual(gate.http_fetch("https://example.test"), {"versions": []})
 
     def test_fetch_other_http_errors_propagate(self):
-        error = urllib.error.HTTPError("https://example.test", 503, "Unavailable", {}, None)
+        error = urllib.error.HTTPError("https://example.test", 403, "Forbidden", {}, None)
         with mock.patch("urllib.request.urlopen", side_effect=error), self.assertRaises(urllib.error.HTTPError):
             gate.http_fetch("https://example.test")
+
+    def test_a_temporary_failure_is_tried_again(self):
+        error = urllib.error.HTTPError("https://example.test", 503, "Unavailable", {}, None)
+        with mock.patch("urllib.request.urlopen", side_effect=[error, respond(b'{"versions": []}'), error, respond(b"<package />")]), \
+                mock.patch.object(gate.http_retry.time, "sleep") as sleep, redirect_stdout(io.StringIO()):
+            self.assertEqual(gate.http_fetch("https://example.test"), {"versions": []})
+            self.assertEqual(gate.http_text("https://example.test"), "<package />")
+        self.assertEqual(sleep.call_count, 2)
 
     def test_text_decodes_utf8_with_bom(self):
         with mock.patch("urllib.request.urlopen", return_value=respond((chr(0xFEFF) + "<package />").encode("utf-8"))):

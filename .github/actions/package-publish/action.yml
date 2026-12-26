@@ -53,7 +53,9 @@ runs:
         exit "$FAILED"
 
     - name: Verify tag
-      # A signed, annotated tag v<version> that still points to the commit this run built, on the default branch.
+      # A signed, annotated tag v<version> that still points to the commit this run built, on the default branch, and that
+      # a ruleset keeps as it is.
+      id: tag
       shell: bash
       env:
         GITHUB_TOKEN: ${{ github.token }}
@@ -106,6 +108,18 @@ runs:
           exit 1
         fi
         echo "Verified ${#EXPECTED[@]} release files for version $VERSION"
+
+    - name: Compare with nuget.org
+      # A version that is there already must be of this commit: the push below skips it, and with a replaced tag the GitHub
+      # release would get other packages than nuget.org has.
+      id: published
+      shell: bash
+      env:
+        PACKAGE: ${{ inputs.package }}
+        HAS_CORE: ${{ inputs.has-core }}
+        VERSION: ${{ inputs.version }}
+        COMMIT: ${{ steps.tag.outputs.commit }}
+      run: python3 "$GITHUB_ACTION_PATH/../../../scripts/published_version.py"
 
     - name: Attest build provenance
       # SLSA provenance for every package, signed through Sigstore (keyless). Consumers verify with
@@ -167,16 +181,30 @@ runs:
         user: JohnVerheij
 
     - name: Push to NuGet
-      # dotnet nuget push also pushes the matching .snupkg next to each .nupkg. --skip-duplicate makes a re-run
-      # after a later failure safe.
+      # dotnet nuget push also pushes the matching .snupkg next to each .nupkg. --skip-duplicate makes a re-run after a
+      # later failure safe, but only for a package that the comparison above saw: nuget.org does not show one for some
+      # minutes after its push, and it can be of another commit then.
       shell: bash
       env:
         NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
+        PACKAGE: ${{ inputs.package }}
+        HAS_CORE: ${{ inputs.has-core }}
+        VERSION: ${{ inputs.version }}
+        PRESENT: ${{ steps.published.outputs.present }}
       run: |
-        dotnet nuget push "$RUNNER_TEMP"/package-release/*.nupkg \
-          --api-key "$NUGET_API_KEY" \
-          --source https://api.nuget.org/v3/index.json \
-          --skip-duplicate
+        IDS=("${PACKAGE}.TUnit")
+        if [ "$HAS_CORE" = true ]; then IDS=("$PACKAGE" "${PACKAGE}.TUnit"); fi
+        for ID in "${IDS[@]}"; do
+          FLAGS=()
+          if [[ " $PRESENT " == *" $ID "* ]]; then FLAGS+=(--skip-duplicate); fi
+          if ! dotnet nuget push "$RUNNER_TEMP/package-release/${ID}.${VERSION}.nupkg" \
+              --api-key "$NUGET_API_KEY" \
+              --source https://api.nuget.org/v3/index.json \
+              "${FLAGS[@]}"; then
+            echo "::error::$ID $VERSION was not pushed. If nuget.org has it already, an earlier run pushed it and nuget.org did not show it yet: run this job again once nuget.org shows it"
+            exit 1
+          fi
+        done
 
     - name: Create GitHub release
       # With assets, gh creates a draft, uploads them and then publishes, so the release is complete before it

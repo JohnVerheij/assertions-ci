@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   test:
-    name: Test scripts
+    name: Test scripts (Linux x64)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -46,11 +46,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - system: Linux
+          - system: Linux x64
             runner: ubuntu-latest
-          - system: Windows
+          - system: Windows x64
             runner: windows-latest
-          - system: macOS
+          - system: macOS ARM64
             runner: macos-latest
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10   # Git Bash starts processes slowly: the tests take about 90 seconds on Windows

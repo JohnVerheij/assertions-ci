@@ -4,7 +4,10 @@
 Usage: family_lint.py [<repo root>]  (default: the current directory)
 
 Checks, each exit 1 on a violation:
-- CHANGELOG.md follows Keep a Changelog and the family conventions;
+- CHANGELOG.md follows Keep a Changelog and the family conventions; its [unreleased] link compares from the newest
+  version in the file;
+- every src/**/*.csproj has the same <Version>, in the form 1.2.0 or 1.2.0-preview.1, and CHANGELOG.md has no newer one;
+- ci.yml and release.yml give package-ci.yml the same inputs, except release;
 - every src/**/*.csproj <PackageTags> follows the two-variant order;
 - American English: no known British spellings in tracked text files (a word list; release history and snapshot
   baselines excepted);
@@ -17,22 +20,39 @@ Checks, each exit 1 on a violation:
 - the shared files match the family templates (family_sync.py check: templates/package/, obsolete files, local tools).
 """
 import glob
+import itertools
 import os
 import re
 import subprocess
 import sys
 import urllib.parse
 import xml.etree.ElementTree as ElementTree
+from collections.abc import Iterable
 
 # The sibling module family_sync, also when Python runs isolated (-I), which leaves the script's folder off sys.path.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import family_sync
+import release_version
 
 ALLOWED_H3 = {"Added", "Changed", "Deprecated", "Removed", "Fixed", "Security", "BREAKING"}
 ORDER = ["Added", "Changed", "Deprecated", "Removed", "Fixed", "Security"]
 # A release, or a preview of one: 0.12.0, or 0.12.0-preview.1 for the versions consumers try before it.
 VERSION = r"\d+\.\d+\.\d+(?:-preview\.[1-9]\d*)?"
 VER_RE = re.compile(rf"^## \[({VERSION})\] - \d{{4}}-\d{{2}}-\d{{2}}: \S.*$")
+PACKAGE_CI_RE = re.compile(r" *uses: +JohnVerheij/assertions-ci/\.github/workflows/package-ci\.yml@")
+PACKAGE_CI = "package-ci.yml"
+JOB_RE = re.compile(r" *[\w-]+:(?: +#.*)?$")
+# A line of a job at the depth of its keys: a key, or an item of a list.
+JOB_KEY_RE = re.compile(r" *(?:(?P<name>[a-z-]+):(?: |$)|- )")
+WITH_RE = re.compile(r" *with:(?: +#.*)?$")
+# An input of a workflow call: a name, and a value on the same line, in quotes or not, or the | of a block value.
+INPUT_RE = re.compile(r""" *(?P<name>[a-z0-9-]+): +(?:(?P<block>[|][+-]?)|(?P<quote>['"])(?P<quoted>[^'"#\\]*)(?P=quote)"""
+                      r"""|(?P<plain>[\w./$][^'"#]*?))(?: +#.*)?$""")
+# What a boolean input can be written as.
+BOOLEANS = ("true", "True", "TRUE", "false", "False", "FALSE")
+UNREADABLE_CALL = ("the inputs of package-ci.yml cannot be read; call it once, write the keys of its job and of with: without "
+                   "quotes and each on a line of its own, a value of more lines as a | block, and no quote or # in another "
+                   "value; name it elsewhere only in a comment on a line of its own")
 VER_LOOSE = re.compile(rf"^## \[({VERSION})\]")
 FOOT_RE = re.compile(rf"^\[({VERSION})\]:(\s*)(\S.*?)\s*$")
 UNREL_FOOT_RE = re.compile(r"^\[[Uu]nreleased\]:(\s*)(\S.*?)\s*$")
@@ -98,6 +118,16 @@ def _section_issues(line: str, i: int, cur: 'str | None', seen: list[int]) -> li
     seen.append(idx)
     return out
 
+def _unreleased_base_issues(lines: list[str], header_versions: list[str]) -> list[str]:
+    """The [unreleased] link must compare from the newest version in the file; a release easily leaves it at the one
+    before. Nothing to compare before the first version. A link that does not end in HEAD is reported by _footer_issues."""
+    if not header_versions:
+        return []
+    expected = f"/v{max(header_versions, key=_ver)}...HEAD"
+    links = [(i, m.group(2)) for i, m in enumerate(map(UNREL_FOOT_RE.match, lines), 1) if m]
+    return [f"L{i}: footer [unreleased] should compare from the newest version, '{expected[1:]}': {target!r}"
+            for i, target in links if target.endswith("HEAD") and not target.endswith(expected)]
+
 def lint_changelog(path: str) -> list[str]:
     with open(path, encoding="utf-8") as f:
         lines = f.read().splitlines()
@@ -129,6 +159,7 @@ def lint_changelog(path: str) -> list[str]:
         else:
             v += _footer_issues(line, i, footer_versions)
     v += _order_issues(header_versions)
+    v += _unreleased_base_issues(lines, header_versions)
     for miss in sorted(set(header_versions) - set(footer_versions)):
         v.append(f"[{miss}] version section has no footer link")
     for miss in sorted(set(footer_versions) - set(header_versions)):
@@ -190,7 +221,7 @@ FLOOR_RE = re.compile(r"TUnit (\d+\.\d+\.\d+) or later")
 # A README line that states requirements: the bold label anywhere, the plain label at the start of a line (after a
 # list or quote marker), or the TUnit minimum of the adapter.
 REQUIREMENTS_RE = re.compile(r"\*\*Requirements:\*\*|^\s*(?:[-*+>]\s+)*Requirements:")
-VERSION_RE = re.compile(r"<Version>(\d+)\.(\d+)\.\d+([^<]*)</Version>")
+VERSION_RE = re.compile(r"(\d+)\.(\d+)\.\d+(.*)")
 VERSION_LINE_RE = re.compile(r"`(\d+\.\d+)\.x`")
 # An unconditional <TargetFrameworks> or <TargetFramework> element (a conditional one has an attribute, so no match;
 # commented-out elements are removed first).
@@ -306,22 +337,162 @@ def _family_issues(root: str, package: str) -> list[str]:
             for sibling in FAMILY if sibling != package and f"{sibling}.TUnit" not in text]
 
 
-def _latest_release_line(root: str) -> 'str | None':
-    """The X.Y of the newest release in CHANGELOG.md that is not a preview; None without one."""
+def _changelog_versions(root: str) -> list[str]:
+    """The versions with a section in CHANGELOG.md, previews included."""
     path = os.path.join(root, "CHANGELOG.md")
     found = [VER_LOOSE.match(line) for line in _read(path).splitlines()] if os.path.isfile(path) else []
-    releases = [m.group(1) for m in found if m and "-" not in m.group(1)]
+    return [m.group(1) for m in found if m]
+
+
+def lint_versions(root: str) -> list[str]:
+    """The projects of a repository ship together, so each file under src declares the same <Version>, once, as the
+    version gate of a release reads it. CHANGELOG.md can be behind it (work on the next version), but a newer version there
+    means that a release forgot the project files."""
+    declared: dict[str, list[str]] = {}
+    issues = []
+    for path in sorted(glob.glob(os.path.join(root, "src", "**", "*.csproj"), recursive=True)):
+        versions = _declared_versions(path)
+        if len(versions) > 1:
+            issues.append(f"src: {os.path.basename(path)} has more than one <Version>: "
+                          + ", ".join(version or "empty" for version in versions))
+        declared.setdefault((versions[0] or "empty") if versions else "none", []).append(os.path.basename(path))
+    if issues:
+        return issues
+    if not declared:
+        return []
+    if len(declared) > 1:
+        listed = "; ".join(f"{version} in {', '.join(names)}" for version, names in declared.items())
+        return [f"src: the projects differ in <Version>: {listed}"]
+    version = next(iter(declared))
+    if not re.fullmatch(VERSION, version):
+        return [f"src: <Version> is {version}, and a release needs one such as 1.2.0 or 1.2.0-preview.1"]
+    newest = max(_changelog_versions(root), key=_ver, default=None)
+    if newest and _ver(newest) > _ver(version):
+        return [f"src: <Version> is {version}, and CHANGELOG.md has a section for {newest}"]
+    return []
+
+
+def _declared_versions(path: str) -> list[str]:
+    """The <Version> properties of a project file; none when the file is not well-formed XML."""
+    try:
+        return release_version.declared_versions(path)
+    except ElementTree.ParseError:
+        return []
+
+
+def lint_workflows(root: str) -> list[str]:
+    """A release runs the gates and the systems of CI, so ci.yml and release.yml give package-ci.yml the same inputs. The
+    input release is the only difference. When one of the two calls it, the other one must too. An expression is reported in
+    either file, also when both have the same one: what it gives depends on the run, so a release can get another value than
+    CI."""
+    calls = []
+    files = ("ci.yml", "release.yml")
+    for name in files:
+        try:
+            calls.append(_package_ci_inputs(os.path.join(root, ".github", "workflows", name)))
+        except ValueError as error:
+            return [f".github/workflows/{name}: {error}"]
+    ci, release = calls
+    if ci is None and release is None:
+        return []
+    if ci is None or release is None:
+        name, other = files if ci is None else reversed(files)
+        return [f".github/workflows/{name}: no call of package-ci.yml, while {other} has one"]
+    names = sorted((ci.keys() | release.keys()) - {"release"})
+    computed = [f".github/workflows/{file}: input {name} of package-ci.yml is an expression, which can give a release another "
+                "value than CI; write the value itself"
+                for file, inputs in zip(files, calls) for name in names if "${{" in inputs.get(name, "")]
+    return computed or [
+        f".github/workflows/release.yml: input {name} of package-ci.yml is {release.get(name, 'not set') or 'empty'}, "
+        f"in ci.yml it is {ci.get(name, 'not set') or 'empty'}"
+        for name in names if ci.get(name) != release.get(name)]
+
+
+def _package_ci_inputs(path: str) -> 'dict[str, str] | None':
+    """The inputs of the job of a workflow that calls package-ci.yml, without comments and quotes; None without such a job.
+    This reads the way the family writes its workflows, not all of YAML: outside comments, one line names package-ci.yml, the
+    one with uses:. A ValueError says that something is written in another way, as a difference could then go unseen."""
+    lines = [line.rstrip() for line in _read(path).splitlines() if line.strip()] if os.path.isfile(path) else []
+    calls = [number for number, line in enumerate(lines) if PACKAGE_CI in line and not _is_comment(line)]
+    if not calls:
+        return None
+    call = calls[0]
+    if len(calls) > 1 or not PACKAGE_CI_RE.match(lines[call]):
+        raise ValueError(UNREADABLE_CALL)
+    depth = _depth(lines[call])
+    header = call - 1 - len(_deeper(reversed(lines[:call]), depth - 1))
+    if header < 0 or not JOB_RE.match(lines[header]):
+        raise ValueError(UNREADABLE_CALL)
+    job = _deeper(lines[header + 1:], depth - 1)
+    keys = {}
+    for number, line in enumerate(job):
+        if _depth(line) == depth and not _is_comment(line):
+            key = JOB_KEY_RE.match(line)
+            if not key:
+                raise ValueError(UNREADABLE_CALL)
+            keys[key["name"]] = number
+    if "with" not in keys:
+        return {}
+    if not WITH_RE.match(job[keys["with"]]):
+        raise ValueError(UNREADABLE_CALL)
+    return _read_inputs(_deeper(job[keys["with"] + 1:], depth))
+
+
+def _read_inputs(lines: list[str]) -> dict[str, str]:
+    """The inputs in the lines below with:. A line of a block value counts whatever it starts with, also a #. It starts with
+    as many spaces as the first line of the value, or more; a comment with fewer ends the value. A boolean, which can also be
+    written as True or TRUE, comes in small letters; one in quotes keeps them: it is text, and no value for a boolean input.
+    A block value comes as its | and the list of its lines, each in quotes: no other value looks like that."""
+    inputs: dict[str, str] = {}
+    name = block = ""
+    values: list[str] = []
+    outer = 0
+    for line in lines:
+        if block and _depth(line) > outer:
+            outer = outer if values else _depth(line) - 1
+            values.append(line.strip())
+            inputs[name] = f"{block} {values}"
+        elif _is_comment(line):
+            block = ""
+        else:
+            found = INPUT_RE.match(line)
+            if not found:
+                raise ValueError(UNREADABLE_CALL)
+            name, block, outer, values = found["name"], found["block"] or "", _depth(line), []
+            inputs[name] = value = found["quoted"] or found["plain"] or ""
+            if value in BOOLEANS:
+                inputs[name] = f"'{value}'" if found["quoted"] else value.lower()
+    return inputs
+
+
+def _deeper(lines: Iterable[str], depth: int) -> list[str]:
+    """The first lines that start with more spaces than depth. A comment does not end them."""
+    return list(itertools.takewhile(lambda line: _depth(line) > depth or _is_comment(line), lines))
+
+
+def _is_comment(line: str) -> bool:
+    return line.lstrip().startswith("#")
+
+
+def _depth(line: str) -> int:
+    """The number of spaces a line starts with."""
+    return len(line) - len(line.lstrip(" "))
+
+
+def _latest_release_line(root: str) -> 'str | None':
+    """The X.Y of the newest release in CHANGELOG.md that is not a preview; None without one."""
+    releases = [version for version in _changelog_versions(root) if "-" not in version]
     return max(releases, key=_ver).rpartition(".")[0] if releases else None
 
 
 def _security_issues(root: str, package: str) -> list[str]:
     csproj = os.path.join(root, "src", f"{package}.TUnit", f"{package}.TUnit.csproj")
-    version = VERSION_RE.search(_read(csproj)) if os.path.isfile(csproj) else None
+    version = VERSION_RE.match(next(iter(_declared_versions(csproj)), "")) if os.path.isfile(csproj) else None
     security = os.path.join(root, "SECURITY.md")
     if not version or not os.path.isfile(security):
         return []
     current, what = f"{version.group(1)}.{version.group(2)}", "the package version"
-    release = _latest_release_line(root) if version.group(3).strip().startswith("-") else None
+    release = _latest_release_line(root) if version.group(3).startswith("-") else None
     if release:
         # A preview gets no support of its own: the table keeps naming the latest release, when there is one.
         current, what = release, "the latest release in CHANGELOG.md"
@@ -466,6 +637,8 @@ def main(argv: list[str]) -> int:
         issues += [f"CHANGELOG.md: {x}" for x in lint_changelog(changelog)]
     for csproj in sorted(glob.glob(os.path.join(root, "src", "**", "*.csproj"), recursive=True)):
         issues += lint_tags(csproj)
+    issues += lint_versions(root)
+    issues += lint_workflows(root)
     issues += lint_spelling(root, _tracked_files(root))
     drift: list[str] = []
     package = adapter_package(root)
@@ -481,7 +654,8 @@ def main(argv: list[str]) -> int:
         if drift:
             print("Update the shared files with: python3 .assertions-ci/scripts/family_sync.py --write")
         return 1
-    print("OK  changelog, package tags, spelling, README facts, target frameworks and family templates conform")
+    print("OK  changelog, package tags, versions, workflow inputs, spelling, README facts, target frameworks and family "
+          "templates conform")
     return 0
 
 

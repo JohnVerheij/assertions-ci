@@ -30,8 +30,8 @@ Environment:
 Usage: dependency_minimums.py <artifacts-dir> <CHANGELOG.md>
 Exit code 1 on wrong usage, when the CHANGELOG or a packed package cannot be read (also a packed version or dependency
 minimum that is not a version), when the packed packages differ in version, when an enforced raise has no entry, and on
-a release build when the comparison with nuget.org fails, for example when nuget.org cannot be read (on other builds
-that is a warning).
+a release build when the comparison with nuget.org fails, for example when nuget.org still cannot be read after a few
+tries (on other builds that is a warning).
 """
 
 from __future__ import annotations
@@ -51,6 +51,7 @@ import zlib
 from dataclasses import dataclass
 from typing import Callable
 
+import http_retry
 import markdown_fences
 from release_notes import extract
 
@@ -99,8 +100,7 @@ def http_fetch(url: str) -> dict:
     """GETs a JSON document; a 404 (a package with no published version) reads as an empty version list."""
     request = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "assertions-ci"})
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            return json.load(response)
+        return json.loads(http_retry.read(request))
     except urllib.error.HTTPError as error:
         if error.code == 404:
             return {"versions": []}
@@ -110,8 +110,7 @@ def http_fetch(url: str) -> dict:
 def http_text(url: str) -> str:
     """GETs a text document, such as a .nuspec."""
     request = urllib.request.Request(url, headers={"User-Agent": "assertions-ci"})
-    with urllib.request.urlopen(request, timeout=30) as response:
-        return response.read().decode("utf-8-sig")
+    return http_retry.read(request).decode("utf-8-sig")
 
 
 def normalize(version: str) -> str:

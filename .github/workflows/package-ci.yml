@@ -36,7 +36,7 @@ on:
         type: string
         default: '0.90'
       expected-package-files:
-        description: Newline-separated paths that must be present in the adapter .nupkg, for example build/SnapshotAssertions.TUnit.targets.
+        description: Newline-separated paths that must be present in one of the packed .nupkg files, for example build/SnapshotAssertions.TUnit.targets.
         required: false
         type: string
         default: ''
@@ -50,11 +50,18 @@ on:
         required: false
         type: string
         default: report
-      test-macos:
-        description: Whether the suites also run on macOS. False when a package has nothing that differs there; its release then waits for Linux and Windows only.
+      # The suites always run on Linux x64 and Windows x64. Any other system has its own input, named after its job, that is
+      # false unless the package needs that system.
+      test-macos-arm64:
+        description: Whether the suites also run on macOS ARM64. For a package with code for macOS, or whose results can differ there; its release then waits for a macOS runner.
         required: false
         type: boolean
-        default: true
+        default: false
+      test-linux-arm64:
+        description: Whether the suites also run on Linux ARM64. For a package whose results can differ on an ARM processor.
+        required: false
+        type: boolean
+        default: false
       release:
         description: Release build. Adds the version gate, release notes, a CycloneDX SBOM and an OpenVEX document per package, and uploads them with the packages and a SHA256SUMS file as the release-packages artifact. Skips the Codecov upload.
         required: false
@@ -73,7 +80,7 @@ permissions:
 
 jobs:
   build:
-    name: Build, test & pack (Linux)
+    name: Build, test & pack (Linux x64)
     runs-on: ubuntu-latest
     timeout-minutes: 30   # every suite, the smoke test and the Native AOT gate run once per target framework
     permissions:
@@ -377,7 +384,8 @@ jobs:
         # Meziantou's validation of every packed package: SourceLink and a deterministic build, symbols whose sources
         # resolve, XML documentation, readme, license, repository metadata, tags and optimized assemblies. An icon is
         # required from 1.0.0; the packages omit it before (their csproj files record that). The tool comes from
-        # nuget.org at the version below, which Renovate updates in assertions-ci.
+        # nuget.org at the version below, which Renovate updates in assertions-ci. The script runs it again when all it
+        # reports is addresses that gave no answer for a moment, such as a source file on GitHub (HTTP 503).
         env:
           # renovate: datasource=nuget depName=Meziantou.Framework.NuGetPackageValidation.Tool
           NUGET_VALIDATION_VERSION: 2.0.28
@@ -389,14 +397,8 @@ jobs:
           if [[ "$VERSION" == 0.* ]]; then
             EXCLUDED=(--excluded-rules IconMustBeSet)
           fi
-          STATUS=0
-          "$RUNNER_TEMP/nuget-validation/meziantou.validate-nuget-package" ./artifacts/*.nupkg "${EXCLUDED[@]}" \
-            > "$RUNNER_TEMP/nuget-validation.json" || STATUS=$?
-          python3 .assertions-ci/scripts/nuget_validation_report.py "$RUNNER_TEMP/nuget-validation.json"
-          if [ "$STATUS" -ne 0 ]; then
-            echo "::error::meziantou.validate-nuget-package exited with $STATUS"
-            exit 1
-          fi
+          python3 .assertions-ci/scripts/nuget_validation.py \
+            "$RUNNER_TEMP/nuget-validation/meziantou.validate-nuget-package" ./artifacts/*.nupkg "${EXCLUDED[@]}"
 
       - name: XML documentation
         # What an IDE shows for the packed assemblies: no empty member, no generator placeholder summary, and every
@@ -404,25 +406,12 @@ jobs:
         run: python3 .assertions-ci/scripts/xmldoc_check.py ./artifacts/*.nupkg
 
       - name: Verify package contents
-        # Assets that unit tests cannot see (for example build/*.targets) but consumers depend on.
+        # Files that unit tests cannot see (for example build/*.targets, or the analyzers) but consumers depend on, each in
+        # one of the packages (scripts/package_files.py).
         if: inputs.expected-package-files != ''
         env:
-          EXPECTED: ${{ inputs.expected-package-files }}
-          NUPKG: ${{ steps.adapter.outputs.nupkg }}
-        run: |
-          CONTENTS=$(unzip -Z1 "$NUPKG")
-          MISSING=0
-          while IFS= read -r ENTRY; do
-            ENTRY=$(echo "$ENTRY" | xargs)
-            [ -z "$ENTRY" ] && continue
-            if grep -qxF "$ENTRY" <<< "$CONTENTS"; then
-              echo "OK: $ENTRY"
-            else
-              echo "::error::$ENTRY is missing from $NUPKG"
-              MISSING=1
-            fi
-          done <<< "$EXPECTED"
-          [ "$MISSING" -eq 0 ] || { echo "$CONTENTS"; exit 1; }
+          EXPECTED_FILES: ${{ inputs.expected-package-files }}
+        run: python3 .assertions-ci/scripts/package_files.py ./artifacts/*.nupkg
 
       - name: External-consumer smoke test
         # The smoke project consumes the adapter only through PackageReference, from the just-packed local
@@ -547,7 +536,7 @@ jobs:
               ls -la "$OUT"
               return 1
             fi
-            if ! file "$EXE" | grep -q 'ELF 64-bit'; then
+            if ! grep -q 'ELF 64-bit' <<< "$(file "$EXE")"; then
               echo "::error::$EXE is not a native ELF executable: $(file "$EXE")"
               return 1
             fi
@@ -635,29 +624,30 @@ jobs:
           if-no-files-found: error
 
   test:
-    # The suites again on Windows and macOS, where the packages run too: paths, line endings, links, file modes and
-    # owners differ there. The coverage thresholds, packing, the smoke test, the Native AOT gate and the release files
-    # stay in the Linux job. Outside a release, these jobs collect coverage too, for Codecov only: it adds the lines
-    # that only one system runs to the Linux report. A release build runs these jobs as well, so a failure on either
-    # system stops the release. A package can leave macOS out with test-macos: false.
+    # The suites again on the other systems where the packages run: paths, line endings, links, file modes and owners
+    # differ there. Always on Windows x64, on macOS ARM64 with test-macos-arm64: true, and on Linux ARM64 with
+    # test-linux-arm64: true. The coverage thresholds, packing, the smoke test, the Native AOT gate and the release files
+    # stay in the Linux x64 job. Outside a release, the Windows and macOS jobs collect coverage too, for Codecov only: it
+    # adds the lines that only one system runs to the Linux report. Linux ARM64 runs the code of the Linux x64 job, so it
+    # collects none. A release build runs these jobs as well, so a failure on one of the systems stops the release.
     name: Test (${{ matrix.system }})
     strategy:
       fail-fast: false
       matrix:
-        system: [Windows, macOS]
-        exclude: ${{ fromJSON(inputs.test-macos && '[]' || '[{"system":"macOS"}]') }}
-    runs-on: ${{ matrix.system == 'Windows' && 'windows-latest' || 'macos-latest' }}
+        system: ${{ fromJSON(format('["Windows x64"{0}{1}]', inputs.test-macos-arm64 && ',"macOS ARM64"' || '', inputs.test-linux-arm64 && ',"Linux ARM64"' || '')) }}
+    # macos-latest is an ARM64 runner. GitHub has no latest label for Linux ARM64.
+    runs-on: ${{ matrix.system == 'Windows x64' && 'windows-latest' || matrix.system == 'macOS ARM64' && 'macos-latest' || 'ubuntu-24.04-arm' }}
     timeout-minutes: 30   # every suite runs once per target framework
     permissions:
       contents: read   # checkout only
     env:
       PACKAGE: ${{ inputs.package }}
-      RELEASE: ${{ inputs.release }}
+      WITH_COVERAGE: ${{ !inputs.release && matrix.system != 'Linux ARM64' }}
       DOTNET_NOLOGO: 'true'
       DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
     defaults:
       run:
-        shell: bash   # Git Bash on Windows, so that every step reads the same on the three systems
+        shell: bash   # Git Bash on Windows, so that every step reads the same on each system
 
     steps:
       - name: Validate inputs
@@ -710,13 +700,13 @@ jobs:
         run: dotnet build --configuration Release --no-restore
 
       - name: Test core suite
-        # With coverage outside a release, with the settings and the output of the Linux job.
+        # With coverage outside a release (not on Linux ARM64), with the settings and the output of the Linux job.
         if: inputs.has-core
         env:
           FRAMEWORKS: ${{ steps.frameworks.outputs.core }}
         run: |
           COVERAGE=()
-          if [ "$RELEASE" != "true" ]; then
+          if [ "$WITH_COVERAGE" = "true" ]; then
             COVERAGE=(-- --coverage --coverage-settings .config/codecoverage.settings.xml \
               --coverage-output coverage.cobertura.xml --coverage-output-format=cobertura)
           fi
@@ -733,12 +723,12 @@ jobs:
           fi
 
       - name: Test adapter suite
-        # With coverage outside a release, as the core suite.
+        # With coverage as the core suite.
         env:
           FRAMEWORKS: ${{ steps.frameworks.outputs.adapter }}
         run: |
           COVERAGE=()
-          if [ "$RELEASE" != "true" ]; then
+          if [ "$WITH_COVERAGE" = "true" ]; then
             COVERAGE=(-- --coverage --coverage-settings .config/codecoverage.settings.xml \
               --coverage-output coverage.cobertura.xml --coverage-output-format=cobertura)
           fi
@@ -774,10 +764,10 @@ jobs:
         # One file per suite and framework, named after both and the system, so that the upload job can take the
         # reports of every system into one folder. Also after a failed suite, as the Linux job's report is. For Codecov
         # only, as the next step: an error here does not fail a job whose tests passed.
-        if: ${{ !inputs.release && !cancelled() }}
+        if: ${{ env.WITH_COVERAGE == 'true' && !cancelled() }}
         continue-on-error: true
         env:
-          SYSTEM: ${{ matrix.system }}
+          SYSTEM: ${{ runner.os }}
         run: |
           mkdir -p "$RUNNER_TEMP/coverage"
           COUNT=0
@@ -792,11 +782,11 @@ jobs:
 
       - name: Upload coverage reports
         # For Codecov only: an error of the artifact store does not fail a job whose tests passed.
-        if: ${{ !inputs.release && !cancelled() }}
+        if: ${{ env.WITH_COVERAGE == 'true' && !cancelled() }}
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-report-${{ matrix.system }}
+          name: coverage-report-${{ runner.os }}
           path: ${{ runner.temp }}/coverage
           retention-days: 7
           if-no-files-found: ignore
@@ -804,7 +794,7 @@ jobs:
   contract:
     # A release raises the minimum TUnit version for its consumers, so the contract tests of this repository run on
     # exactly that minimum first. A failure fails the release build, so nothing is published.
-    name: TUnit contract (Linux)
+    name: TUnit contract (Linux x64)
     needs: build
     if: inputs.release && needs.build.outputs.tunit-contract == 'true'
     runs-on: ubuntu-latest
@@ -882,7 +872,7 @@ jobs:
           merge-multiple: true
 
       - name: Download the macOS coverage reports
-        # Also missing when the test job never got a runner, or when the package leaves macOS out.
+        # Also missing when the test job never got a runner, or when the package does not test on macOS.
         id: macos
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
