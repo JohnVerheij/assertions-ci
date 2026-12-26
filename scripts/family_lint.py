@@ -40,7 +40,13 @@ ORDER = ["Added", "Changed", "Deprecated", "Removed", "Fixed", "Security"]
 VERSION = r"\d+\.\d+\.\d+(?:-preview\.[1-9]\d*)?"
 VER_RE = re.compile(rf"^## \[({VERSION})\] - \d{{4}}-\d{{2}}-\d{{2}}: \S.*$")
 PACKAGE_CI_RE = re.compile(r" *uses: +JohnVerheij/assertions-ci/\.github/workflows/package-ci\.yml@")
+# A call of package-ci.yml in any form, also one the lint cannot read: the value of a key uses, on its line or below it, in
+# quotes or not, or a value that has an anchor, which a key uses can name.
+ANY_CALL_RE = re.compile(r"""(?:(?:^|[{,]) *(?:- +)*["']?uses["']? *:|&\S+)\s+(?:[|>][-+\d]*\s+|[&!]\S+\s+)*["']?[^\s"']*/package-ci\.yml@""",
+                         re.MULTILINE)
 COMMENT_RE = re.compile(r"(?:^|\s)#.*")
+# The start of a block value of another key: the lines below it are text.
+TEXT_RE = re.compile(r"(?!.*uses).*[:-] +[|>][-+\d]* *$")
 JOB_RE = re.compile(r" *[\w-]+:(?: +#.*)?$")
 # A line of a job at the depth of its keys: a key, or an item of a list.
 JOB_KEY_RE = re.compile(r" *(?:(?P<name>[a-z-]+):(?: |$)|- )")
@@ -408,7 +414,7 @@ def _package_ci_inputs(path: str) -> 'dict[str, str] | None':
     This reads the way the family writes its workflows, not all of YAML. A ValueError says that something of the call is
     written in another way, as a difference could then go unseen."""
     lines = [line.rstrip() for line in _read(path).splitlines() if line.strip()] if os.path.isfile(path) else []
-    calls = [number for number, line in enumerate(lines) if "/package-ci.yml@" in COMMENT_RE.sub("", line)]
+    calls = _calls(lines)
     if not calls:
         return None
     call = calls[0]
@@ -431,6 +437,21 @@ def _package_ci_inputs(path: str) -> 'dict[str, str] | None':
     if not WITH_RE.match(job[keys["with"]]):
         raise ValueError(UNREADABLE_CALL)
     return _read_inputs(_deeper(job[keys["with"] + 1:], depth))
+
+
+def _calls(lines: list[str]) -> list[int]:
+    """The numbers of the lines with a call of package-ci.yml, in any form. A comment or another text that names the
+    workflow, such as a line of a script, is no call."""
+    code = []
+    outer = None
+    for line in lines:
+        if outer is None or _depth(line) <= outer:
+            code.append(COMMENT_RE.sub("", line))
+            outer = _depth(line) if TEXT_RE.match(code[-1]) else None
+        else:
+            code.append("")
+    text = "\n".join(code)
+    return [text.count("\n", 0, call.end()) for call in ANY_CALL_RE.finditer(text)]
 
 
 def _read_inputs(lines: list[str]) -> dict[str, str]:
