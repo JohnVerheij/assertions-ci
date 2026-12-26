@@ -401,16 +401,16 @@ class WorkflowInputTests(_Base):
 
     def test_another_line_in_a_value_flagged(self):
         self.assertEqual(self.workflows(release=RELEASE.replace("        buildTransitive/A.targets\n", "")),
-                         [".github/workflows/release.yml: input expected-package-files of package-ci.yml is | build/A.targets, "
-                          "in ci.yml it is | build/A.targets | buildTransitive/A.targets"])
+                         [".github/workflows/release.yml: input expected-package-files of package-ci.yml is | ['build/A.targets'], "
+                          "in ci.yml it is | ['build/A.targets', 'buildTransitive/A.targets']"])
 
     def test_a_number_sign_in_a_block_value_is_part_of_it(self):
         for line in ("        # buildTransitive/A.targets\n", "        buildTransitive/A.targets # both\n"):
             with self.subTest(line=line):
                 value = line.strip()
                 self.assertEqual(self.workflows(release=RELEASE.replace("        buildTransitive/A.targets\n", line)),
-                                 [f".github/workflows/release.yml: input expected-package-files of package-ci.yml is | build/A.targets | {value}, "
-                                  "in ci.yml it is | build/A.targets | buildTransitive/A.targets"])
+                                 [f".github/workflows/release.yml: input expected-package-files of package-ci.yml is | ['build/A.targets', '{value}'], "
+                                  "in ci.yml it is | ['build/A.targets', 'buildTransitive/A.targets']"])
 
     def test_a_comment_that_ends_a_block_value_is_no_part_of_it(self):
         for line in ("       # one space less than the value\n", "      # as deep as the inputs\n", "# at the start\n"):
@@ -446,7 +446,15 @@ class WorkflowInputTests(_Base):
         release = RELEASE.replace("build/A.targets\n        build", "build/A.targets build")
         self.assertEqual(self.workflows(release=release),
                          [".github/workflows/release.yml: input expected-package-files of package-ci.yml is "
-                          "| build/A.targets buildTransitive/A.targets, in ci.yml it is | build/A.targets | buildTransitive/A.targets"])
+                          "| ['build/A.targets buildTransitive/A.targets'], in ci.yml it is | ['build/A.targets', 'buildTransitive/A.targets']"])
+
+    def test_a_block_value_is_not_a_text_that_looks_like_one(self):
+        ci, release = (text.replace("      package: ", "      license-allowlist: |\n        A=MIT\n      package: ") for text in (CI, RELEASE))
+        for value, shown in (("'| A=MIT'", "| A=MIT"), ('"| [A=MIT]"', "| [A=MIT]"), ("|\n        A=MIT\n        | A=MIT", "| ['A=MIT', '| A=MIT']"),
+                             ("|\n        A=MIT | A=MIT", "| ['A=MIT | A=MIT']"), ("|-\n        A=MIT", "|- ['A=MIT']")):
+            with self.subTest(value=value):
+                self.assertEqual(self.workflows(ci=ci, release=release.replace("|\n        A=MIT", value)),
+                                 [f".github/workflows/release.yml: input license-allowlist of package-ci.yml is {shown}, in ci.yml it is | ['A=MIT']"])
 
     def test_a_call_without_inputs_has_none(self):
         call = "jobs:\n  build:\n    uses: JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@{sha}\n"
@@ -577,10 +585,17 @@ class WorkflowInputTests(_Base):
     def test_more_spaces_after_uses_are_fine(self):
         self.assertEqual(self.workflows(release=RELEASE.replace("uses: ", "uses:   ")), [])
 
-    def test_a_repository_without_one_of_the_workflows_or_without_a_call_is_fine(self):
+    def test_a_repository_without_the_workflows_or_without_a_call_is_fine(self):
         self.assertEqual(self.workflows(ci=None, release=None), [])
-        self.assertEqual(self.workflows(ci=CI, release=None), [])
+        self.assertEqual(self.workflows(ci=None, release="jobs:\n"), [])
         self.assertEqual(self.workflows(ci="jobs:\n", release="jobs:\n"), [])
+
+    def test_a_missing_workflow_flagged_when_the_other_one_has_a_call(self):
+        for present, missing in (("ci", "release"), ("release", "ci")):
+            with self.subTest(missing=missing), tempfile.TemporaryDirectory() as folder:
+                _write(folder, f".github/workflows/{present}.yml", CI)
+                self.assertEqual(fl.lint_workflows(folder),
+                                 [f".github/workflows/{missing}.yml: no call of package-ci.yml, while {present}.yml has one"])
 
     def test_only_one_workflow_with_a_call_flagged(self):
         self.assertEqual(self.workflows(release="jobs:\n"),

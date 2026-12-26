@@ -397,8 +397,7 @@ def lint_workflows(root: str) -> list[str]:
         return []
     if ci is None or release is None:
         name, other = files if ci is None else reversed(files)
-        there = os.path.isfile(os.path.join(root, ".github", "workflows", name))
-        return [f".github/workflows/{name}: no call of package-ci.yml, while {other} has one"] if there else []
+        return [f".github/workflows/{name}: no call of package-ci.yml, while {other} has one"]
     names = sorted((ci.keys() | release.keys()) - {"release"})
     computed = [f".github/workflows/{file}: input {name} of package-ci.yml is an expression, which can give a release another "
                 "value than CI; write the value itself"
@@ -442,21 +441,24 @@ def _package_ci_inputs(path: str) -> 'dict[str, str] | None':
 def _read_inputs(lines: list[str]) -> dict[str, str]:
     """The inputs in the lines below with:. A line of a block value counts whatever it starts with, also a #. It starts with
     as many spaces as the first line of the value, or more; a comment with fewer ends the value. A boolean, which can also be
-    written as True or TRUE, comes in small letters; one in quotes keeps them: it is text, and no value for a boolean input."""
+    written as True or TRUE, comes in small letters; one in quotes keeps them: it is text, and no value for a boolean input.
+    A block value comes as its | and the list of its lines, each in quotes: no other value looks like that."""
     inputs: dict[str, str] = {}
     name = block = ""
+    values: list[str] = []
     outer = 0
     for line in lines:
         if block and _depth(line) > outer:
-            outer = outer if inputs[name] else _depth(line) - 1
-            inputs[name] = f"{inputs[name]} {block} {line.strip()}".lstrip()
+            outer = outer if values else _depth(line) - 1
+            values.append(line.strip())
+            inputs[name] = f"{block} {values}"
         elif _is_comment(line):
             block = ""
         else:
             found = INPUT_RE.match(line)
             if not found:
                 raise ValueError(UNREADABLE_CALL)
-            name, block, outer = found["name"], found["block"] or "", _depth(line)
+            name, block, outer, values = found["name"], found["block"] or "", _depth(line), []
             inputs[name] = value = found["quoted"] or found["plain"] or ""
             if value in BOOLEANS:
                 inputs[name] = f"'{value}'" if found["quoted"] else value.lower()
