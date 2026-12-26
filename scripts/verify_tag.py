@@ -25,6 +25,7 @@ import fnmatch
 import http.client
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.parse
@@ -38,6 +39,8 @@ TAG_PREFIX = "refs/tags/"
 ON_DEFAULT_BRANCH = ("identical", "behind")
 # The rules of a ruleset that together keep a tag as it is, and what each one stops.
 KEEPING_RULES = {"deletion": "deleting", "update": "moving"}
+# A pattern of a ruleset without a backslash, and with only simple characters between brackets.
+PATTERN_RE = re.compile(r"(?:[^\[\]\\]|\[[!^]?[A-Za-z0-9._-]+\])*")
 
 
 def api_fetcher(api_url: str, token: str) -> Fetch:
@@ -67,28 +70,58 @@ def tag_name(ref: str, expected_version: str) -> str:
 
 
 def _matches(ref: str, patterns: list[str]) -> bool:
-    """Whether a pattern of a ruleset names the ref. A * stands for a part between two slashes, as on GitHub."""
-    parts = ref.split("/")
-    return any(pattern == "~ALL" or (len(names := pattern.split("/")) == len(parts) and all(map(fnmatch.fnmatchcase, parts, names)))
-               for pattern in patterns)
+    """Whether a pattern of a ruleset names the ref, as File.fnmatch of Ruby with FNM_PATHNAME, which GitHub uses: a * stands
+    for a part between two slashes, a **/ for any number of parts, also none, and both [!a] and [^a] for all but an a. A
+    ValueError says that a pattern has a backslash or something else that Python reads in another way."""
+    for pattern in patterns:
+        if not PATTERN_RE.fullmatch(pattern):
+            raise ValueError(f"The pattern {pattern} of a ruleset cannot be read here; write it without a backslash, and with "
+                             "only letters, digits, a dot, a _ and a - between brackets")
+    return any(pattern == "~ALL" or _parts_match(ref.split("/"), pattern.replace("[^", "[!").split("/")) for pattern in patterns)
+
+
+def _parts_match(parts: list[str], names: list[str]) -> bool:
+    """Whether the parts between the slashes of a ref are those that a pattern names."""
+    if not parts or not names:
+        return not parts and not names
+    if names[0] == "**" and len(names) > 1:
+        return _parts_match(parts, names[1:]) or _parts_match(parts[1:], names)
+    return fnmatch.fnmatchcase(parts[0], names[0]) and _parts_match(parts[1:], names[1:])
+
+
+def _names_the_tag(ruleset: dict, ref: str) -> bool:
+    """Whether a ruleset is for the tag. A ValueError says that it is not clear."""
+    tags = (ruleset.get("conditions") or {}).get("ref_name")
+    if tags is None:
+        raise ValueError(f"The ruleset {ruleset['name']} does not say which tags it is for")
+    return _matches(ref, tags["include"]) and not _matches(ref, tags["exclude"])
 
 
 def keeping_rulesets(repo: str, ref: str, fetch: Fetch) -> list[str]:
-    """The names of the active rulesets that together stop a change and the removal of a tag; those after them are not read."""
+    """The names of the active rulesets that together stop a change and the removal of a tag; those after them are not read.
+    One that cannot be read, or that is not clear, matters only when the others do not stop both: a ruleset never allows what
+    another one stops."""
     names = []
+    unread: list[Exception] = []
     missing = dict(KEEPING_RULES)
     for listed in fetch(f"/repos/{repo}/rulesets?targets=tag&per_page=100"):
         if not missing:
             break
         if listed["target"] != "tag" or listed["enforcement"] != "active":
             continue
-        ruleset = fetch(f"/repos/{repo}/rulesets/{listed['id']}")
-        tags = ruleset["conditions"]["ref_name"]
-        rules = [rule["type"] for rule in ruleset["rules"] if rule["type"] in missing]
-        if rules and _matches(ref, tags["include"]) and not _matches(ref, tags["exclude"]):
+        try:
+            ruleset = fetch(f"/repos/{repo}/rulesets/{listed['id']}")
+            rules = [rule["type"] for rule in ruleset["rules"] if rule["type"] in missing]
+            keeps = rules and _names_the_tag(ruleset, ref)
+        except (OSError, ValueError, http.client.HTTPException) as error:
+            unread.append(error)
+            continue
+        if keeps:
             names.append(listed["name"])
             for rule in rules:
                 missing.pop(rule, None)
+    if missing and unread:
+        raise unread[0]
     if missing:
         raise ValueError(f"No active ruleset of {repo} stops {' and '.join(missing.values())} {ref[len(TAG_PREFIX):]}, so the "
                          "release could get another commit than its packages. Add one for the tags v*")

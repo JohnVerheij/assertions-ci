@@ -40,16 +40,7 @@ ORDER = ["Added", "Changed", "Deprecated", "Removed", "Fixed", "Security"]
 VERSION = r"\d+\.\d+\.\d+(?:-preview\.[1-9]\d*)?"
 VER_RE = re.compile(rf"^## \[({VERSION})\] - \d{{4}}-\d{{2}}-\d{{2}}: \S.*$")
 PACKAGE_CI_RE = re.compile(r" *uses: +JohnVerheij/assertions-ci/\.github/workflows/package-ci\.yml@")
-PACKAGE_CI = "/package-ci.yml@"
-# A line up to its comment: a # at the start or after a space, outside quotes.
-CODE_RE = re.compile(r"""(?:(?<![^\s{\[,:])(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*')|[^#]|(?<=\S)#)*""")
-# A line with the value of a list item, of a key other than uses, or of both.
-VALUE_RE = re.compile(r""" *(?P<items>(?:- +)*)(?P<key>(?!["']?uses["']? *:)(?P<quote>["']?)[\w.-]+(?P=quote) *: +)?(?P<value>\S.*)""")
-BLOCK_RE = re.compile(r"[|>][-+\d]*")
-QUOTED_RE = re.compile(r""""(?:[^"\\]|\\.)*"|'(?:[^']|'')*'""")
-# What a value of several keys, { uses: ... }, or one that is used elsewhere needs: the word uses, also with an escaped letter,
-# an anchor, or an alias as a key.
-HIDDEN_CALL_RE = re.compile(r"\buses\b|\\[uUx]|(?<![^\s{\[,])&\w|\*\w+ +:")
+PACKAGE_CI = "package-ci.yml"
 JOB_RE = re.compile(r" *[\w-]+:(?: +#.*)?$")
 # A line of a job at the depth of its keys: a key, or an item of a list.
 JOB_KEY_RE = re.compile(r" *(?:(?P<name>[a-z-]+):(?: |$)|- )")
@@ -61,7 +52,7 @@ INPUT_RE = re.compile(r""" *(?P<name>[a-z0-9-]+): +(?:(?P<block>[|][+-]?)|(?P<qu
 BOOLEANS = ("true", "True", "TRUE", "false", "False", "FALSE")
 UNREADABLE_CALL = ("the inputs of package-ci.yml cannot be read; call it once, write the keys of its job and of with: without "
                    "quotes and each on a line of its own, a value of more lines as a | block, and no quote or # in another "
-                   "value; name it elsewhere only in a comment, a | block or a value on one line")
+                   "value; name it elsewhere only in a comment on a line of its own")
 VER_LOOSE = re.compile(rf"^## \[({VERSION})\]")
 FOOT_RE = re.compile(rf"^\[({VERSION})\]:(\s*)(\S.*?)\s*$")
 UNREL_FOOT_RE = re.compile(r"^\[[Uu]nreleased\]:(\s*)(\S.*?)\s*$")
@@ -391,8 +382,9 @@ def _declared_versions(path: str) -> list[str]:
 
 def lint_workflows(root: str) -> list[str]:
     """A release runs the gates and the systems of CI, so ci.yml and release.yml give package-ci.yml the same inputs. The
-    input release is the only difference. An expression is reported in either file, also when both have the same one: what
-    it gives depends on the run, so a release can get another value than CI."""
+    input release is the only difference. When one of the two calls it, the other one must too. An expression is reported in
+    either file, also when both have the same one: what it gives depends on the run, so a release can get another value than
+    CI."""
     calls = []
     files = ("ci.yml", "release.yml")
     for name in files:
@@ -401,8 +393,12 @@ def lint_workflows(root: str) -> list[str]:
         except ValueError as error:
             return [f".github/workflows/{name}: {error}"]
     ci, release = calls
-    if ci is None or release is None:
+    if ci is None and release is None:
         return []
+    if ci is None or release is None:
+        name, other = files if ci is None else reversed(files)
+        there = os.path.isfile(os.path.join(root, ".github", "workflows", name))
+        return [f".github/workflows/{name}: no call of package-ci.yml, while {other} has one"] if there else []
     names = sorted((ci.keys() | release.keys()) - {"release"})
     computed = [f".github/workflows/{file}: input {name} of package-ci.yml is an expression, which can give a release another "
                 "value than CI; write the value itself"
@@ -415,10 +411,10 @@ def lint_workflows(root: str) -> list[str]:
 
 def _package_ci_inputs(path: str) -> 'dict[str, str] | None':
     """The inputs of the job of a workflow that calls package-ci.yml, without comments and quotes; None without such a job.
-    This reads the way the family writes its workflows, not all of YAML. A ValueError says that something of the call is
-    written in another way, as a difference could then go unseen."""
+    This reads the way the family writes its workflows, not all of YAML: outside comments, one line names package-ci.yml, the
+    one with uses:. A ValueError says that something is written in another way, as a difference could then go unseen."""
     lines = [line.rstrip() for line in _read(path).splitlines() if line.strip()] if os.path.isfile(path) else []
-    calls = _calls(lines)
+    calls = [number for number, line in enumerate(lines) if PACKAGE_CI in line and not _is_comment(line)]
     if not calls:
         return None
     call = calls[0]
@@ -441,24 +437,6 @@ def _package_ci_inputs(path: str) -> 'dict[str, str] | None':
     if not WITH_RE.match(job[keys["with"]]):
         raise ValueError(UNREADABLE_CALL)
     return _read_inputs(_deeper(job[keys["with"] + 1:], depth))
-
-
-def _calls(lines: list[str]) -> list[int]:
-    """The numbers of the lines with a call of package-ci.yml, one for each call. A line that names the workflow counts,
-    unless it is clearly no call: a comment, a line of a block such as a script, or the value of another key. So a call in a
-    form that is not known here is not missed."""
-    calls = []
-    block = None
-    for number, line in enumerate(lines):
-        if block is not None and _depth(line) > block:
-            continue
-        code = CODE_RE.match(line)[0].rstrip()
-        value = VALUE_RE.fullmatch(code)
-        other = value and (value["key"] or value["items"])
-        block = _depth(line) if other and BLOCK_RE.fullmatch(value["value"]) else None
-        if not other or (HIDDEN_CALL_RE.search(code) and not QUOTED_RE.fullmatch(value["value"])):
-            calls += [number] * code.count(PACKAGE_CI)
-    return calls
 
 
 def _read_inputs(lines: list[str]) -> dict[str, str]:

@@ -28,7 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not behind the CHANGELOG. And `ci.yml` and `release.yml` must pass the same inputs to `package-ci.yml`, except `release`,
   so that a release passes the gates and the systems of CI. The lint reads that call in the form the README shows and
   reports any other YAML form, such as quoted keys, `with: { ... }` or a `>` block, and an expression (`${{ ... }}`) as a
-  value, which can be another one in a release.
+  value, which can be another one in a release. Only the `uses:` line of the call and comment lines may name
+  `package-ci.yml`: any other line with that name is reported too, as it could be a call in another form. When one of the
+  two files has no call, that is reported as well.
 - **`test-linux-arm64: true`** in `package-ci.yml` adds `Test (Linux ARM64)`, for a package whose results can differ on an
   ARM processor. It runs the suites without coverage.
 

@@ -464,31 +464,30 @@ class WorkflowInputTests(_Base):
                    .replace("      release: true\n", "      release: true   # the \"only\" difference\n    # uses: a/package-ci.yml@v1\n"))
         self.assertEqual(self.workflows(release=release), [])
 
-    def test_a_text_that_names_the_workflow_is_not_a_call(self):
+    def test_a_comment_that_names_the_workflow_is_not_a_call(self):
         for text in (
             "# uses: a/package-ci.yml@v1\n",
-            "    uses: JohnVerheij/assertions-ci/.github/workflows/package-lint.yml@{sha} # as /package-ci.yml@{sha}\n",
-            "    name: As a/package-ci.yml@v1\n",
-            "    name: Reuses a/package-ci.yml@v1\n",
-            "    name: It's here   # uses: a/package-ci.yml@v1, isn't it\n",
-            "    env:\n      CALL: a/package-ci.yml@v1\n      OTHER: 'a/package-ci.yml@v1'\n",
-            "    env: { CALL: a/package-ci.yml@v1 }\n",
-            "    steps:\n      - run: echo a/package-ci.yml@v1 && ls *.yml\n      - run: \"grep 'uses: a/package-ci.yml@' ci.yml\"\n",
-            "    steps:\n      - run: 'echo it''s uses: a/package-ci.yml@v1 # x'\n",
-            "    strategy:\n      matrix:\n        file:\n        - a/package-ci.yml@v1\n        - |\n          uses: a/package-ci.yml@v1\n        - 'b'\n",
-            "    steps:\n      - run: |   # a script\n          cat <<'END'\n          uses: a/package-ci.yml@v1\n          END\n      - name: Last\n",
-            "    steps:\n      - name: Script\n        run: >-\n          echo\n            uses: a/package-ci.yml@v1\n        shell: bash\n",
+            "    # As package-ci.yml, which has no such step.\n    runs-on: ubuntu-latest\n",
+            "    steps:\n      - run: |\n          # uses: a/package-ci.yml@v1\n          echo\n",
         ):
             with self.subTest(text=text):
                 other = "  other:\n" + text
                 self.assertEqual(self.workflows(ci=CI + other, release=RELEASE.replace("jobs:\n", "jobs:\n" + other)), [])
-                self.assertEqual(self.workflows(ci="jobs:\n" + other, release=RELEASE), [])
 
-    def test_a_text_that_could_be_a_call_flagged(self):
-        for text in ("echo {\"uses\":\"a/package-ci.yml@v1\"}", "the first line\n      a/package-ci.yml@v1"):
+    def test_another_line_that_names_the_workflow_flagged(self):
+        for text in (
+            "    uses: JohnVerheij/assertions-ci/.github/workflows/package-lint.yml@{sha} # as package-ci.yml\n",
+            "    name: As a/package-ci.yml@v1\n",
+            "    name: echo \"x # uses: a/package-ci.yml@v1 \"\n",
+            "    name: the first line\n      a/package-ci.yml@v1\n",
+            "    env: { CALL: a/package-ci.yml@v1 }\n",
+            "    steps:\n      - run: echo uses a/package-ci.yml@v1\n",
+            "    steps:\n      - run: |\n          cat package-ci.yml\n",
+        ):
             with self.subTest(text=text):
-                self.assertEqual(self.workflows(release=RELEASE.replace("jobs:\n", f"jobs:\n  other:\n    name: {text}\n")),
-                                 [f".github/workflows/release.yml: {fl.UNREADABLE_CALL}"])
+                other = "  other:\n" + text
+                for release in (RELEASE.replace("jobs:\n", "jobs:\n" + other), "jobs:\n" + other):
+                    self.assertEqual(self.workflows(release=release), [f".github/workflows/release.yml: {fl.UNREADABLE_CALL}"])
 
     def test_an_expression_flagged_also_when_both_have_it(self):
         value = "${{ github.event_name == github.ref_name }}"
@@ -529,6 +528,7 @@ class WorkflowInputTests(_Base):
             RELEASE.replace("uses: JohnVerheij/", "&key uses: JohnVerheij/"),
             RELEASE.replace("uses: JohnVerheij/", '"\\u0075ses": JohnVerheij/'),
             RELEASE.replace("uses: JohnVerheij/", "uses: &call JohnVerheij/"),
+            RELEASE.replace("uses: JohnVerheij/", "uses: JohnVerheij/assertions-ci/\\\n      JohnVerheij/"),
             RELEASE.replace("uses: JohnVerheij/", "uses:   # the call\n      JohnVerheij/"),
             RELEASE.replace("uses: JohnVerheij/", "uses: >-\n      JohnVerheij/"),
             RELEASE.replace("uses: JohnVerheij/", "uses: |\n      JohnVerheij/"),
@@ -536,6 +536,8 @@ class WorkflowInputTests(_Base):
             RELEASE.replace("    uses:", '    if: |\n      true\n    "uses":'),
             RELEASE.replace("jobs:\n", "env:\n  CALL: &call JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@{sha}\njobs:\n")
             .replace("uses: JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@{sha}", "uses: *call"),
+            RELEASE.replace("jobs:\n", "env:\n  CALL: &-call JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@{sha}\njobs:\n")
+            .replace("    uses: JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@{sha}", "    uses: *-call"),
             "jobs:\n  build: { uses: JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@{sha}, with: { release: true } }\n",
             "jobs:\n  build: { with: { release: true }, 'uses': \"JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@{sha}\" }\n",
             'jobs:\n  build: {"uses":"JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@{sha}"}\n',
@@ -575,10 +577,16 @@ class WorkflowInputTests(_Base):
     def test_more_spaces_after_uses_are_fine(self):
         self.assertEqual(self.workflows(release=RELEASE.replace("uses: ", "uses:   ")), [])
 
-    def test_a_repository_without_one_of_the_calls_is_fine(self):
+    def test_a_repository_without_one_of_the_workflows_or_without_a_call_is_fine(self):
         self.assertEqual(self.workflows(ci=None, release=None), [])
         self.assertEqual(self.workflows(ci=CI, release=None), [])
-        self.assertEqual(self.workflows(ci=CI, release="jobs:\n"), [])
+        self.assertEqual(self.workflows(ci="jobs:\n", release="jobs:\n"), [])
+
+    def test_only_one_workflow_with_a_call_flagged(self):
+        self.assertEqual(self.workflows(release="jobs:\n"),
+                         [".github/workflows/release.yml: no call of package-ci.yml, while ci.yml has one"])
+        self.assertEqual(self.workflows(ci=CI.replace("package-ci", '"package\\x2dci"')),
+                         [".github/workflows/ci.yml: no call of package-ci.yml, while release.yml has one"])
 
 
 class SpellingTests(_Base):

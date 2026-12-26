@@ -160,9 +160,71 @@ class RulesetTests(unittest.TestCase):
         self.assertEqual(self.rulesets({"rules": ["required_signatures"]}, {}, {}), ["Rules 2"])
 
     def test_a_ruleset_after_those_that_are_enough_is_not_read(self):
-        answers = rulesets({"rules": ["update"]}, {"rules": ["deletion"]}, {})
-        del answers[f"/repos/{REPO}/rulesets/3"]
-        self.assertEqual(verify.keeping_rulesets(REPO, "refs/tags/v0.13.0", fetcher(answers)), ["Rules 1", "Rules 2"])
+        fetch = mock.Mock(side_effect=fetcher(rulesets({"rules": ["update"]}, {"rules": ["deletion"]}, {})))
+        self.assertEqual(verify.keeping_rulesets(REPO, "refs/tags/v0.13.0", fetch), ["Rules 1", "Rules 2"])
+        self.assertEqual([call.args[0] for call in fetch.call_args_list], [LIST, *(f"/repos/{REPO}/rulesets/{n}" for n in (1, 2))])
+
+    def test_a_ruleset_that_cannot_be_read_does_not_matter_when_the_others_are_enough(self):
+        fetch = fetcher(rulesets({}, {"rules": ["update"]}, {"rules": ["deletion"]}))
+        for error in (ValueError("HTTP 404"), TimeoutError("timed out"), http.client.IncompleteRead(b"")):
+            def fetch_or_fail(path: str, error: Exception = error) -> object:
+                if path.endswith("/rulesets/1"):
+                    raise error
+                return fetch(path)
+            with self.subTest(error=error):
+                self.assertEqual(verify.keeping_rulesets(REPO, "refs/tags/v0.13.0", fetch_or_fail), ["Rules 2", "Rules 3"])
+
+    def test_a_ruleset_that_cannot_be_read_is_the_error_when_the_others_are_not_enough(self):
+        answers = rulesets({"rules": ["update"]}, {}, {})
+        del answers[f"/repos/{REPO}/rulesets/2"], answers[f"/repos/{REPO}/rulesets/3"]
+        with self.assertRaisesRegex(ValueError, "rulesets/2 returned HTTP 404"):
+            verify.keeping_rulesets(REPO, "refs/tags/v0.13.0", fetcher(answers))
+
+    def test_a_pattern_is_read_as_on_github(self):
+        for pattern, one, two in (
+            ("refs/tags/*", True, False),
+            ("refs/tags/v[0-9]*", True, False),
+            ("refs/tags/v[!0-9]*", False, False),
+            ("refs/tags/v[^0-9]*", False, False),
+            ("refs/tags/[^a]*", True, False),
+            ("refs/tags/[a-w]?.0", True, False),
+            ("refs/tags/v[.0-9]*", True, False),
+            ("refs/tags/**/*", True, True),
+            ("refs/tags/**/v1.0", True, False),
+            ("refs/tags/**/0", False, True),
+            ("refs/**/*", True, True),
+            ("**/*", True, True),
+            ("refs/tags/**", True, False),
+            ("refs/tags/v**/*", False, True),
+            ("refs/tags/v1.0/**/*", False, False),
+            ("refs/tags", False, False),
+        ):
+            with self.subTest(pattern=pattern):
+                self.assertEqual([verify._matches(ref, [pattern]) for ref in ("refs/tags/v1.0", "refs/tags/v1/0")], [one, two])
+
+    def test_a_ruleset_that_is_not_clear_is_the_error_when_the_others_are_not_enough(self):
+        for pattern in (r"refs/tags/\v*", r"refs/tags/v\*", r"refs/tags/**\/*", "refs/tags/v[^/]*", r"refs/tags/v[\d]*",
+                        "refs/tags/v[!]*", "refs/tags/v[]", "refs/tags/v[+--]*", "refs/tags/v[0", "refs/tags/v0]"):
+            for unclear in ({"include": [pattern]}, {"exclude": ["refs/tags/x*", pattern]}):
+                with self.subTest(unclear=unclear):
+                    with self.assertRaises(ValueError) as caught:
+                        self.rulesets(unclear, {"rules": ["update"]})
+                    self.assertIn(f"The pattern {pattern} of a ruleset cannot be read here", str(caught.exception))
+                    self.assertEqual(self.rulesets(unclear, {}), ["Rules 2"])
+
+    def test_a_ruleset_without_tags_is_the_error_when_the_others_are_not_enough(self):
+        for conditions in ({}, None, {"repository_name": {}}):
+            answers = rulesets({}, {})
+            answers[f"/repos/{REPO}/rulesets/1"]["conditions"] = conditions
+            with self.subTest(conditions=conditions):
+                self.assertEqual(verify.keeping_rulesets(REPO, "refs/tags/v0.13.0", fetcher(answers)), ["Rules 2"])
+                del answers[LIST][1]
+                with self.assertRaisesRegex(ValueError, "The ruleset Rules 1 does not say which tags it is for"):
+                    verify.keeping_rulesets(REPO, "refs/tags/v0.13.0", fetcher(answers))
+
+    def test_a_ruleset_without_a_keeping_rule_does_not_have_to_be_clear(self):
+        with self.assertRaisesRegex(ValueError, "No active ruleset of .* stops deleting and moving"):
+            self.rulesets({"rules": ["non_fast_forward"], "include": ["\\"]})
 
     def test_patterns_that_name_the_tag(self):
         for include in (["~ALL"], ["refs/tags/*"], ["refs/tags/v0.13.0"], ["refs/tags/x*", "refs/tags/v*.*.*"]):
