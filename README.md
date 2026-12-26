@@ -22,13 +22,13 @@ build stage of a release, and a composite action for the publish stage.
 | `typos/family.toml` | The family dictionary for typos: excluded generated files and the words that are correct in the family |
 | `scripts/family_lint.py`, `scripts/family_sync.py`, `scripts/docs_linkcheck.py`, `scripts/render_templates.py` | The family lint, the template check and sync, the docs link check, and the template rendering for the workflow linters, with unit tests |
 | `scripts/xmldoc_check.py`, `scripts/nuget_validation.py`, `scripts/package_files.py`, `scripts/coverage_table.py`, `scripts/readme_samples.py` | The package checks of `package-ci.yml` (see [Package checks](#package-checks)), with unit tests |
-| `scripts/http_retry.py` | Reads a URL and tries again when the server is busy or the connection breaks, for `dependency_minimums.py` and `verify_tag.py`; `nuget_validation.py` uses its list of HTTP statuses that can be over in a moment; with unit tests |
+| `scripts/http_retry.py` | Reads a URL and tries again when the server is busy or the connection breaks, for `dependency_minimums.py`, `verify_tag.py` and `published_version.py`; `nuget_validation.py` uses its list of HTTP statuses that can be over in a moment; with unit tests |
 | `scripts/markdown_fences.py` | Finds the fenced code blocks of a Markdown file as CommonMark does, and what each line is (code, HTML or paragraph text), for `readme_samples.py`, `docs_linkcheck.py` and `dependency_minimums.py`, with unit tests |
 | `.github/workflows/dependency-graph.yml` | Reusable workflow that submits the resolved NuGet dependencies (exact versions, transitive included) to GitHub's dependency graph |
 | `scripts/license_gate.py` | License gate used by `package-ci.yml`, with unit tests in `scripts/test_license_gate.py` |
 | `scripts/net_line_gate.py` | .NET release gate used by `package-ci.yml`: no runtime, ASP.NET Core or extensions package that ships to consumers comes from a newer .NET release than its target framework, with unit tests |
 | `scripts/dependency_snapshot.py` | Builds the dependency snapshot from the restore output, with unit tests |
-| `scripts/release_version.py`, `scripts/release_notes.py`, `scripts/verify_tag.py` | Version gate, CHANGELOG extraction and tag check for releases, with unit tests |
+| `scripts/release_version.py`, `scripts/release_notes.py`, `scripts/verify_tag.py`, `scripts/published_version.py` | Version gate, CHANGELOG extraction, tag check and comparison with nuget.org for releases, with unit tests |
 | `scripts/dependency_minimums.py` | Dependency minimum gate used by `package-ci.yml` (see [Package checks](#package-checks)), with unit tests |
 | `.github/workflows/actionlint.yml` | Lints every workflow (syntax, expressions, shellcheck), including the workflow templates rendered for a demo package |
 | `.github/workflows/zizmor.yml` | Security audit of the workflows, including the rendered workflow templates (blocks on findings) |
@@ -648,10 +648,14 @@ release build before the contract job.
 2. Downloads the artifact, which fails on a digest mismatch with the artifact store. Then it checks the
    `SHA256SUMS` hash against the build job's `checksum` output, checks every file against `SHA256SUMS`, and
    requires exactly the expected set of files.
-3. Attests build provenance for every `.nupkg` and `.snupkg`, and the CycloneDX SBOM of each `.nupkg`.
-4. Pushes to nuget.org with `NuGet/login` (Trusted Publishing; no API key secret) and `--skip-duplicate`, so a
+3. Checks that a package of this version that is already on nuget.org was built from this commit. When the tag was
+   replaced after a push, the packages on nuget.org are of the first commit, and those of the GitHub release would be of
+   the second (`scripts/published_version.py`). For some minutes after a push nuget.org does not show a package yet, and
+   the check does not see it.
+4. Attests build provenance for every `.nupkg` and `.snupkg`, and the CycloneDX SBOM of each `.nupkg`.
+5. Pushes to nuget.org with `NuGet/login` (Trusted Publishing; no API key secret) and `--skip-duplicate`, so a
    re-run is safe.
-5. Creates the GitHub release with the packages, SBOMs, VEX documents, `RELEASE_NOTES.md`, `SHA256SUMS` and the
+6. Creates the GitHub release with the packages, SBOMs, VEX documents, `RELEASE_NOTES.md`, `SHA256SUMS` and the
    provenance bundle attached. Every file `SHA256SUMS` lists is attached, so `sha256sum --check SHA256SUMS` works on
    the downloaded assets. `gh` creates a draft, uploads the assets and then publishes, so immutable releases work. A version
    with a `-` suffix becomes a prerelease.

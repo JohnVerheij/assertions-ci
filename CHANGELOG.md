@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   nuget.org and GitHub, and one busy answer (HTTP 408, 429 or 5xx) or broken connection used to count as a failure.
   They now try three more times, after 5, 15 and 30 seconds (`scripts/http_retry.py`). As that can take minutes,
   `scripts/verify_tag.py` reads the tag once more at the end, and fails when it was moved in the meantime.
+- **A release compares its version with nuget.org** (`scripts/published_version.py`, in `package-publish`). nuget.org never
+  replaces a version. When a tag was replaced after its packages were pushed, nuget.org kept those of the first commit,
+  and the GitHub release got those of the second. That is an error now, before anything is published.
 - **The NuGet package validation runs again** when all it reports is addresses that gave no answer for a moment, such
   as a source file on GitHub (HTTP 503): after 15, 30 and 60 seconds, with no new run after five minutes. A missing
   source file (HTTP 404) and any other error still fail at once. A project or repository page that cannot be read runs
@@ -38,7 +41,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   analyzers are in its core package can now have them checked too. A file such as `build/<package>.targets` must be in the
   package of that name, as NuGet imports it from no other (`scripts/package_files.py`).
 - **The version gate of a release** reads `<Version>` as a property only: one inside a `PackageReference` no longer counts.
-  A property inside a `<Choose>` does, and a project file with the XML namespace of MSBuild is read too.
+  A property inside a `<Choose>` does, and so does an empty one: after another `<Version>` it takes that version away. A
+  project file with the XML namespace of MSBuild is read too.
 - **`scripts/nuget_validation.py`** replaces `nuget_validation_report.py`: it runs the tool itself instead of reading
   the file the tool wrote.
 

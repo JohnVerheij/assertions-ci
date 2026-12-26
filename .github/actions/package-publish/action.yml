@@ -107,6 +107,16 @@ runs:
         fi
         echo "Verified ${#EXPECTED[@]} release files for version $VERSION"
 
+    - name: Compare with nuget.org
+      # A version that is there already must be of this commit: the push below skips it, and with a replaced tag the GitHub
+      # release would get other packages than nuget.org has.
+      shell: bash
+      env:
+        PACKAGE: ${{ inputs.package }}
+        HAS_CORE: ${{ inputs.has-core }}
+        VERSION: ${{ inputs.version }}
+      run: python3 "$GITHUB_ACTION_PATH/../../../scripts/published_version.py"
+
     - name: Attest build provenance
       # SLSA provenance for every package, signed through Sigstore (keyless). Consumers verify with
       #   gh attestation verify <file>.nupkg --repo <owner>/<repository>

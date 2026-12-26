@@ -60,7 +60,7 @@ class ReadVersionTests(RepoTestCase):
         path = os.path.join(self.root, "A.csproj")
         with open(path, "w", encoding="utf-8") as handle:
             handle.write('<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">'
-                         '<PropertyGroup><Version/></PropertyGroup><PropertyGroup><Version>1.2.3</Version></PropertyGroup>'
+                         '<PropertyGroup><Version>1.2.3</Version></PropertyGroup>'
                          '<ItemGroup><PackageReference Include="B"><Version>2.0.0</Version></PackageReference></ItemGroup>'
                          '</Project>')
         self.assertEqual(gate.read_version(path), "1.2.3")
@@ -73,6 +73,15 @@ class ReadVersionTests(RepoTestCase):
                     handle.write(f'<Project>{first}<Choose><When Condition="true"><PropertyGroup><Version>2.0.0</Version>'
                                  '</PropertyGroup></When></Choose></Project>')
                 self.assertEqual(gate.declared_versions(path), found)
+
+    def test_an_empty_version_counts(self):
+        path = os.path.join(self.root, "src", "A", "A.csproj")
+        for properties, message in (("<Version/>", "is empty"), ("<Version> </Version>", "is empty"),
+                                    ("<Version>1.0.0</Version><Version/>", "found 2"), ("<Version/><Version>1.0.0</Version>", "found 2")):
+            with self.subTest(properties=properties):
+                write_project(self.root, "A", properties)
+                with self.assertRaisesRegex(ValueError, message):
+                    gate.read_version(path)
 
     def test_two_versions_fail(self):
         write_project(self.root, "A", "<Version>1.0.0</Version><Version>2.0.0</Version>")

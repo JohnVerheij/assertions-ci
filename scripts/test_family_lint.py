@@ -287,6 +287,12 @@ class VersionTests(_Base):
     def test_a_project_without_a_version_flagged(self):
         self.assertEqual(self.repo("1.1.0", None), ["src: the projects differ in <Version>: 1.1.0 in P0.csproj; none in P1.csproj"])
 
+    def test_an_empty_version_flagged(self):
+        self.assertEqual(self.repo("1.1.0", ""), ["src: the projects differ in <Version>: 1.1.0 in P0.csproj; empty in P1.csproj"])
+        project = "<Project><PropertyGroup><Version>1.1.0</Version><Version/></PropertyGroup></Project>"
+        _write(self.dir, "src/P1/P1.csproj", project)
+        self.assertEqual(self.repo("1.1.0"), ["src: P1.csproj has more than one <Version>: 1.1.0, empty"])
+
     def test_a_project_with_two_versions_flagged(self):
         project = "<Project><PropertyGroup><Version>1.1.0</Version><Version>1.0.0</Version></PropertyGroup></Project>"
         for name in ("P1", "P2"):
@@ -303,7 +309,6 @@ class VersionTests(_Base):
             '<Project><PropertyGroup><Version >1.1.0</Version></PropertyGroup></Project>',
             '<Project><PropertyGroup><Version Condition="">1.1.0</Version></PropertyGroup></Project>',
             '<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003"><PropertyGroup><Version>1.1.0</Version></PropertyGroup></Project>',
-            '<Project><PropertyGroup><Version></Version></PropertyGroup><PropertyGroup><Version>1.1.0</Version></PropertyGroup></Project>',
         ), start=5):
             _write(self.dir, f"src/P{number}/P{number}.csproj", project)
         self.assertEqual(self.repo("1.1.0"), [])

@@ -351,8 +351,9 @@ def lint_versions(root: str) -> list[str]:
     for path in sorted(glob.glob(os.path.join(root, "src", "**", "*.csproj"), recursive=True)):
         versions = _declared_versions(path)
         if len(versions) > 1:
-            issues.append(f"src: {os.path.basename(path)} has more than one <Version>: {', '.join(versions)}")
-        declared.setdefault(versions[0] if versions else "none", []).append(os.path.basename(path))
+            issues.append(f"src: {os.path.basename(path)} has more than one <Version>: "
+                          + ", ".join(version or "empty" for version in versions))
+        declared.setdefault((versions[0] or "empty") if versions else "none", []).append(os.path.basename(path))
     if issues:
         return issues
     if not declared:
