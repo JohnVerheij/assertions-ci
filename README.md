@@ -655,10 +655,11 @@ release build before the contract job.
 3. Checks that a package of this version that is already on nuget.org was built from this commit. When the tag was
    replaced after a push, the packages on nuget.org are of the first commit, and those of the GitHub release would be of
    the second (`scripts/published_version.py`). For some minutes after a push nuget.org does not show a package yet, and
-   the check does not see it.
+   the check does not see it; the push then stops the release (step 5).
 4. Attests build provenance for every `.nupkg` and `.snupkg`, and the CycloneDX SBOM of each `.nupkg`.
-5. Pushes to nuget.org with `NuGet/login` (Trusted Publishing; no API key secret) and `--skip-duplicate`, so a
-   re-run is safe.
+5. Pushes to nuget.org with `NuGet/login` (Trusted Publishing; no API key secret). A package that step 3 found on
+   nuget.org is skipped, so a re-run is safe. When nuget.org has one that step 3 did not see, the job fails: run it again
+   once nuget.org shows the package, so that its commit is compared.
 6. Creates the GitHub release with the packages, SBOMs, VEX documents, `RELEASE_NOTES.md`, `SHA256SUMS` and the
    provenance bundle attached. Every file `SHA256SUMS` lists is attached, so `sha256sum --check SHA256SUMS` works on
    the downloaded assets. `gh` creates a draft, uploads the assets and then publishes, so immutable releases work. A version

@@ -5,7 +5,8 @@ tag was replaced after its packages were pushed, the packages of the first commi
 would get those of the second. So this runs before anything is published, and reads the commit that the .nuspec on nuget.org
 names (<repository commit="...">, which the .NET SDK writes).
 
-A package that nuget.org is still checking, for some minutes after its push, reads as one that is not there.
+A package that nuget.org is still checking, for some minutes after its push, reads as one that is not there. So the push skips
+only a package that this check saw, and one that nuget.org then turns out to have fails the release.
 
 Environment:
   PACKAGE         package name without the .TUnit suffix, for example LogAssertions
@@ -13,6 +14,7 @@ Environment:
   VERSION         the version of the packages
   GITHUB_SHA      the commit the run built
   FLAT_CONTAINER  optional, the flat container base URL (default https://api.nuget.org/v3-flatcontainer/)
+  GITHUB_OUTPUT   optional, receives present=<the IDs of the packages that are there, built from this commit>
 Exit code 1 when a package was built from another commit, or does not name one, and when nuget.org cannot be read.
 """
 
@@ -56,8 +58,9 @@ def commit_of(nuspec: bytes) -> str:
     return "" if repository is None else repository.get("commit", "").strip().lower()
 
 
-def check(package_ids: list[str], version: str, commit: str, fetch: Fetch, flat_container: str) -> list[str]:
-    """Prints what nuget.org has of each package; returns the problems."""
+def check(package_ids: list[str], version: str, commit: str, fetch: Fetch, flat_container: str) -> tuple[list[str], list[str]]:
+    """Prints what nuget.org has of each package; returns the packages it has from this commit, and the problems."""
+    present = []
     problems = []
     for package_id in package_ids:
         nuspec = fetch(nuspec_url(flat_container, package_id, version))
@@ -67,10 +70,11 @@ def check(package_ids: list[str], version: str, commit: str, fetch: Fetch, flat_
         published = commit_of(nuspec)
         if published == commit.lower():
             print(f"{package_id} {version} is on nuget.org, built from this commit")
+            present.append(package_id)
         else:
             problems.append(f"{package_id} {version} is on nuget.org, built from {published or 'an unknown commit'}, and this "
                             f"run builds {commit}. A published version cannot be replaced: release a new version")
-    return problems
+    return present, problems
 
 
 def main(fetch: Fetch = http_fetch) -> int:
@@ -78,11 +82,15 @@ def main(fetch: Fetch = http_fetch) -> int:
         package, version, commit = (os.environ[name] for name in ("PACKAGE", "VERSION", "GITHUB_SHA"))
         core = [package] if parse_flag("HAS_CORE", os.environ.get("HAS_CORE", "true")) else []
         flat_container = os.environ.get("FLAT_CONTAINER", "").strip() or DEFAULT_FLAT_CONTAINER
-        problems = check([*core, f"{package}.TUnit"], version, commit, fetch, flat_container)
+        present, problems = check([*core, f"{package}.TUnit"], version, commit, fetch, flat_container)
     except (KeyError, OSError, ValueError, ET.ParseError, http.client.HTTPException) as error:
-        problems = [f"Could not compare the packages with nuget.org: {' '.join(str(error).split())}"]
+        present, problems = [], [f"Could not compare the packages with nuget.org: {' '.join(str(error).split())}"]
     for problem in problems:
         print(f"::error::{problem}")
+    output = os.environ.get("GITHUB_OUTPUT")
+    if output and not problems:
+        with open(output, "a", encoding="utf-8") as handle:
+            handle.write(f"present={' '.join(present)}\n")
     return 1 if problems else 0
 
 

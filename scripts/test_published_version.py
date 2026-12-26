@@ -7,6 +7,7 @@ import io
 import os
 import runpy
 import sys
+import tempfile
 import unittest
 import urllib.error
 from contextlib import redirect_stdout
@@ -43,6 +44,22 @@ class MainTests(unittest.TestCase):
         code, text = run({CORE: nuspec(COMMIT), ADAPTER: nuspec(COMMIT.upper(), namespace="")})
         self.assertEqual(code, 0)
         self.assertEqual(text.count("built from this commit"), 2)
+
+    def test_the_output_names_the_packages_of_this_commit(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for index, (published, expected) in enumerate((
+                    ({}, "present=\n"),
+                    ({CORE: nuspec(COMMIT)}, "present=LogAssertions\n"),
+                    ({ADAPTER: nuspec(COMMIT)}, "present=LogAssertions.TUnit\n"),
+                    ({CORE: nuspec(COMMIT), ADAPTER: nuspec(COMMIT)}, "present=LogAssertions LogAssertions.TUnit\n"),
+                    ({CORE: nuspec(COMMIT), ADAPTER: nuspec(OTHER)}, ""),
+                    ({CORE: b"<package>"}, ""))):
+                with self.subTest(expected=expected, published=list(published)):
+                    output = os.path.join(folder, str(index))
+                    run(published, GITHUB_OUTPUT=output)
+                    with open(output, "a+", encoding="utf-8") as handle:
+                        handle.seek(0)
+                        self.assertEqual(handle.read(), expected)
 
     def test_a_package_of_another_commit_fails(self):
         for published in ({CORE: nuspec(OTHER)}, {ADAPTER: nuspec(OTHER)}, {CORE: nuspec(COMMIT), ADAPTER: nuspec(OTHER)}):
