@@ -17,10 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   source file (HTTP 404) and any other error still fail at once. A project or repository page that cannot be read runs
   again too, as the tool does not say why; when that does not help, the error says to check the address.
 - **Three lint checks for a release.** The `[unreleased]` link of the CHANGELOG must compare from the newest version in
-  the file. All projects under `src/` must have the same `<Version>`, once, and not behind the CHANGELOG. And `ci.yml`
-  and `release.yml` must pass the same inputs to `package-ci.yml`, except `release`, so that a release passes the gates
-  and the systems of CI. The lint reads that call in the form the README shows and reports any other YAML form, such as
-  quoted keys or `with: { ... }`.
+  the file. All projects under `src/` must have the same `<Version>`, once, in the form `1.2.0` or `1.2.0-preview.1`, and
+  not behind the CHANGELOG. And `ci.yml` and `release.yml` must pass the same inputs to `package-ci.yml`, except `release`,
+  so that a release passes the gates and the systems of CI. The lint reads that call in the form the README shows and
+  reports any other YAML form, such as quoted keys, `with: { ... }` or a `>` block.
 - **`test-linux-arm64: true`** in `package-ci.yml` adds `Test (Linux ARM64)`, for a package whose results can differ on an
   ARM processor. It runs the suites without coverage.
 

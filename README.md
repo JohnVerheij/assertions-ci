@@ -87,8 +87,8 @@ jobs:
 
 `ci.yml` and `release.yml` pass the same inputs, except `release`, so that a release passes the gates and the systems of
 CI. The [family lint](#the-support-workflows) compares them. It reads a call written as in the example above: keys without
-quotes, each input on a line of its own (or a `|` block), and one call per file. It reports a call in another YAML form, as a
-difference could then go unseen.
+quotes, each input on a line of its own (a value of more lines as a `|` block), no quote or `#` in any other value, and one
+call per file. It reports a call in another YAML form, as a difference could then go unseen.
 
 ### Repository contract
 
@@ -269,7 +269,7 @@ always match the pinned version. `family_sync.py --write` writes the callers (se
 
 | Workflow | Caller needs | What it runs |
 | --- | --- | --- |
-| `package-lint.yml` | `contents: read` | `scripts/family_lint.py`: the CHANGELOG format (with an `[unreleased]` link that compares from the newest version), the same `<Version>`, once, in all projects under `src/`, one the version gate of a release takes and not behind the CHANGELOG, the same inputs for `package-ci.yml` in `ci.yml` and `release.yml` (except `release`), the `<PackageTags>` order, known British spellings in the tracked text files (a word list, not a dictionary), the README facts (the TUnit minimum in every README equals the central TUnit version; the adapter README names every sibling package; the first `SECURITY.md` supported-versions row is the current `X.Y.x` line), the target frameworks (every project lists those of the adapter, a Roslyn component `netstandard2.0`, and the .NET badge and requirements line of every README name the same .NET versions), `family_sync.py`'s template check, and typos with the family dictionary (`typos/family.toml`; a line ending in a `spellchecker:disable-line` comment is skipped) |
+| `package-lint.yml` | `contents: read` | `scripts/family_lint.py`: the CHANGELOG format (with an `[unreleased]` link that compares from the newest version), the same `<Version>`, once, in all projects under `src/`, in the form `1.2.0` or `1.2.0-preview.1` and not behind the CHANGELOG, the same inputs for `package-ci.yml` in `ci.yml` and `release.yml` (except `release`), the `<PackageTags>` order, known British spellings in the tracked text files (a word list, not a dictionary), the README facts (the TUnit minimum in every README equals the central TUnit version; the adapter README names every sibling package; the first `SECURITY.md` supported-versions row is the current `X.Y.x` line), the target frameworks (every project lists those of the adapter, a Roslyn component `netstandard2.0`, and the .NET badge and requirements line of every README name the same .NET versions), `family_sync.py`'s template check, and typos with the family dictionary (`typos/family.toml`; a line ending in a `spellchecker:disable-line` comment is skipped) |
 | `package-docs.yml` | input `package`; `contents: read`, `pages: write`, `id-token: write` | Build, Markdown pages from the repository files, `scripts/docs_linkcheck.py`, docfx, and on pushes the GitHub Pages deployment |
 | `package-codeql.yml` | `contents: read`, `security-events: write`, `actions: read` | CodeQL for C# (the shipped projects, built) and the workflows, `security-extended` queries, `codeql/package-config.yml` |
 | `package-zizmor.yml` | `contents: read`, `actions: read` | zizmor on the repository's workflows, blocking on any finding |

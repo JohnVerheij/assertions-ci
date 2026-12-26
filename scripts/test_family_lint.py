@@ -329,10 +329,11 @@ class VersionTests(_Base):
     def test_without_a_changelog_only_the_projects_are_compared(self):
         self.assertEqual(self.repo("1.0.0", "1.0.0", changelog=None), [])
 
-    def test_a_version_that_the_version_gate_does_not_take_flagged(self):
-        self.assertEqual(self.repo("$(FamilyVersion)", "$(FamilyVersion)"),
-                         ["src: <Version> is $(FamilyVersion), and a release needs one such as 1.2.0"])
-        self.assertEqual(self.repo(None, None), ["src: <Version> is none, and a release needs one such as 1.2.0"])
+    def test_a_version_in_another_form_flagged(self):
+        for version in ("$(FamilyVersion)", None, "1.2", "1.2.0-rc.1", "1.2.0-preview", "1.2.0-preview.0", "1.2.0.1"):
+            with self.subTest(version=version):
+                self.assertEqual(self.repo(version, version),
+                                 [f"src: <Version> is {version or 'none'}, and a release needs one such as 1.2.0 or 1.2.0-preview.1"])
 
     def test_a_repository_without_projects_is_fine(self):
         self.assertEqual(self.repo(), [])
@@ -411,6 +412,18 @@ class WorkflowInputTests(_Base):
             with self.subTest(line=line):
                 self.assertEqual(self.workflows(release=RELEASE.replace("      release: true\n", line + "      release: true\n")), [])
 
+    def test_a_comment_after_the_one_that_ends_a_block_value_is_no_part_of_it(self):
+        comments = "      # not shipped yet:\n        # build/B.targets\n"
+        self.assertEqual(self.workflows(release=RELEASE.replace("      release: true\n", comments + "      release: true\n")), [])
+
+    def test_a_boolean_in_quotes_is_text(self):
+        for value in ("'true'", '"true"', "'false'", '"false"'):
+            with self.subTest(value=value):
+                plain = value[1:-1]
+                self.assertEqual(self.workflows(ci=CI.replace("arm64: true", f"arm64: {plain}"),
+                                                release=RELEASE.replace("arm64: true", f"arm64: {value}")),
+                                 [f".github/workflows/release.yml: input test-macos-arm64 of package-ci.yml is '{plain}', in ci.yml it is {plain}"])
+
     def test_the_indentation_of_a_block_value_does_not_count(self):
         ci = CI.replace("      readme-samples: enforce\n", "      license-allowlist: |\n        A=MIT\n        B=MIT\n        C=MIT\n      readme-samples: enforce\n")
         release = RELEASE.replace("        build", "          build").replace(
@@ -469,6 +482,8 @@ class WorkflowInputTests(_Base):
             RELEASE.replace("      package: GrpcAssertions\n", "      package: Grpc\n        Assertions\n"),
             RELEASE.replace("'enforce'", "'enf\norce'"),
             RELEASE.replace("files: |\n", "files: |2\n"),
+            RELEASE.replace("files: |\n", "files: >\n"),
+            RELEASE.replace("      release: true\n", "      # the end of the value\n        build/B.targets\n      release: true\n"),
             RELEASE.replace("  build:\n", "  build: &build\n"),
             RELEASE[RELEASE.index("    with:"):] + "  last:\n",
             RELEASE + RELEASE[RELEASE.index("  build:"):].replace("build:", "second:").replace("GrpcAssertions", "Other"),

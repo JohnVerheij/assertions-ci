@@ -6,7 +6,7 @@ Usage: family_lint.py [<repo root>]  (default: the current directory)
 Checks, each exit 1 on a violation:
 - CHANGELOG.md follows Keep a Changelog and the family conventions; its [unreleased] link compares from the newest
   version in the file;
-- every src/**/*.csproj has the same <Version>, one the version gate of a release takes, and CHANGELOG.md has no newer one;
+- every src/**/*.csproj has the same <Version>, in the form 1.2.0 or 1.2.0-preview.1, and CHANGELOG.md has no newer one;
 - ci.yml and release.yml give package-ci.yml the same inputs, except release;
 - every src/**/*.csproj <PackageTags> follows the two-variant order;
 - American English: no known British spellings in tracked text files (a word list; release history and snapshot
@@ -44,11 +44,11 @@ JOB_RE = re.compile(r" *[\w-]+:(?: +#.*)?$")
 # A line of a job at the depth of its keys: a key, or an item of a list.
 JOB_KEY_RE = re.compile(r" *(?:(?P<name>[a-z-]+):(?: |$)|- )")
 WITH_RE = re.compile(r" *with:(?: +#.*)?$")
-# An input of a workflow call: a name, and a value on the same line, in quotes or not, or the | or > of a block value.
-INPUT_RE = re.compile(r""" *(?P<name>[a-z0-9-]+): +(?:(?P<block>[|>][+-]?)|(?P<quote>['"])(?P<quoted>[^'"#\\]*)(?P=quote)"""
+# An input of a workflow call: a name, and a value on the same line, in quotes or not, or the | of a block value.
+INPUT_RE = re.compile(r""" *(?P<name>[a-z0-9-]+): +(?:(?P<block>[|][+-]?)|(?P<quote>['"])(?P<quoted>[^'"#\\]*)(?P=quote)"""
                       r"""|(?P<plain>[\w./$][^'"#]*?))(?: +#.*)?$""")
 UNREADABLE_CALL = ("the inputs of package-ci.yml cannot be read; call it once, write the keys of its job and of with: without "
-                   "quotes and each on a line of its own, and no quote or # in a value")
+                   "quotes and each on a line of its own, a value of more lines as a | block, and no quote or # in another value")
 VER_LOOSE = re.compile(rf"^## \[({VERSION})\]")
 FOOT_RE = re.compile(rf"^\[({VERSION})\]:(\s*)(\S.*?)\s*$")
 UNREL_FOOT_RE = re.compile(r"^\[[Uu]nreleased\]:(\s*)(\S.*?)\s*$")
@@ -359,10 +359,10 @@ def lint_versions(root: str) -> list[str]:
         listed = "; ".join(f"{version} in {', '.join(names)}" for version, names in declared.items())
         return [f"src: the projects differ in <Version>: {listed}"]
     version = next(iter(declared))
-    if not release_version.SEMVER.match(version):
-        return [f"src: <Version> is {version}, and a release needs one such as 1.2.0"]
+    if not re.fullmatch(VERSION, version):
+        return [f"src: <Version> is {version}, and a release needs one such as 1.2.0 or 1.2.0-preview.1"]
     newest = max(_changelog_versions(root), key=_ver, default=None)
-    if newest and re.fullmatch(VERSION, version) and _ver(newest) > _ver(version):
+    if newest and _ver(newest) > _ver(version):
         return [f"src: <Version> is {version}, and CHANGELOG.md has a section for {newest}"]
     return []
 
@@ -423,8 +423,9 @@ def _package_ci_inputs(path: str) -> 'dict[str, str] | None':
 
 
 def _read_inputs(lines: list[str]) -> dict[str, str]:
-    """The inputs in the lines below with:. A line of a block value (| or >) counts whatever it starts with, also a #. It
-    starts with as many spaces as the first line of the value, or more."""
+    """The inputs in the lines below with:. A line of a block value counts whatever it starts with, also a #. It starts with
+    as many spaces as the first line of the value, or more; a comment with fewer ends the value. A true or false in quotes
+    keeps them: it is text, and no value for a boolean input."""
     inputs: dict[str, str] = {}
     name = block = ""
     outer = 0
@@ -432,12 +433,16 @@ def _read_inputs(lines: list[str]) -> dict[str, str]:
         if block and _depth(line) > outer:
             outer = outer if inputs[name] else _depth(line) - 1
             inputs[name] = f"{inputs[name]} {block} {line.strip()}".lstrip()
-        elif not _is_comment(line):
+        elif _is_comment(line):
+            block = ""
+        else:
             found = INPUT_RE.match(line)
             if not found:
                 raise ValueError(UNREADABLE_CALL)
             name, block, outer = found["name"], found["block"] or "", _depth(line)
             inputs[name] = found["quoted"] or found["plain"] or ""
+            if found["quoted"] in ("true", "false"):
+                inputs[name] = f"'{inputs[name]}'"
     return inputs
 
 
