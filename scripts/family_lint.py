@@ -40,6 +40,7 @@ ORDER = ["Added", "Changed", "Deprecated", "Removed", "Fixed", "Security"]
 VERSION = r"\d+\.\d+\.\d+(?:-preview\.[1-9]\d*)?"
 VER_RE = re.compile(rf"^## \[({VERSION})\] - \d{{4}}-\d{{2}}-\d{{2}}: \S.*$")
 PACKAGE_CI_RE = re.compile(r" *uses: +JohnVerheij/assertions-ci/\.github/workflows/package-ci\.yml@")
+COMMENT_RE = re.compile(r"(?:^|\s)#.*")
 JOB_RE = re.compile(r" *[\w-]+:(?: +#.*)?$")
 # A line of a job at the depth of its keys: a key, or an item of a list.
 JOB_KEY_RE = re.compile(r" *(?:(?P<name>[a-z-]+):(?: |$)|- )")
@@ -407,7 +408,7 @@ def _package_ci_inputs(path: str) -> 'dict[str, str] | None':
     This reads the way the family writes its workflows, not all of YAML. A ValueError says that something of the call is
     written in another way, as a difference could then go unseen."""
     lines = [line.rstrip() for line in _read(path).splitlines() if line.strip()] if os.path.isfile(path) else []
-    calls = [number for number, line in enumerate(lines) if "/package-ci.yml@" in line and not _is_comment(line)]
+    calls = [number for number, line in enumerate(lines) if "/package-ci.yml@" in COMMENT_RE.sub("", line)]
     if not calls:
         return None
     call = calls[0]

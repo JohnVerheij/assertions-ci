@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A release compares its version with nuget.org** (`scripts/published_version.py`, in `package-publish`). nuget.org never
   replaces a version. When a tag was replaced after its packages were pushed, nuget.org kept those of the first commit,
   and the GitHub release got those of the second. That is an error now, before anything is published.
+- **A release needs a tag that is kept as it is.** `scripts/verify_tag.py` fails when no active ruleset of the repository
+  stops moving and deleting the tag. A moved tag could give the GitHub release another commit than its packages, also when
+  a release is started again (see [Repository setup for releases](README.md#repository-setup-for-releases)).
 - **The NuGet package validation runs again** when all it reports is addresses that gave no answer for a moment, such
   as a source file on GitHub (HTTP 503): after 15, 30 and 60 seconds, with no new run after five minutes. A missing
   source file (HTTP 404) and any other error still fail at once. A project or repository page that cannot be read runs

@@ -510,7 +510,8 @@ next to it and a change of the ruleset.
 1. In `ci.yml` and `release.yml`, on the pull request that moves the pins to 2.0.0: remove `test-macos: false`. A package
    that tested on macOS until now, without that line, passes `test-macos-arm64: true`; without it, it no longer does. One
    whose results can differ on an ARM processor can add `test-linux-arm64: true` (see [Jobs](#jobs)). In `release.yml`,
-   give the publish job `timeout-minutes: 30`: the tag check can now wait for GitHub.
+   give the publish job `timeout-minutes: 30`: the tag check can now wait for GitHub. That check also needs a ruleset
+   that keeps the tags as they are (see [Repository setup for releases](#repository-setup-for-releases)).
 2. Run `family_lint.py`. It now reports an input that `ci.yml` and `release.yml` do not both pass, a project file whose
    `<Version>` differs from the others or is behind `CHANGELOG.md`, and an `[unreleased]` link that does not compare from
    the newest version.
@@ -600,7 +601,7 @@ jobs:
     needs: build
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
-    timeout-minutes: 30   # when GitHub is busy, each of the five reads of the tag check can take almost three minutes
+    timeout-minutes: 30   # when GitHub is busy, each of the seven reads of the tag check can take almost three minutes
     permissions:
       contents: write       # GitHub release
       id-token: write       # NuGet Trusted Publishing and Sigstore signing
@@ -643,8 +644,9 @@ release build before the contract job.
 ### What `package-publish` does
 
 1. Checks that the tag is an annotated tag with a signature GitHub verifies, that it still points to the commit
-   the build job built, and that this commit is on the default branch. At the end it reads the tag once more, as a read
-   that is tried again can take minutes.
+   the build job built, that this commit is on the default branch, and that an active ruleset stops moving and deleting
+   the tag, so that it is the same one until the GitHub release is there. At the end it reads the tag once more, as a read
+   that is tried again can take minutes (`scripts/verify_tag.py`).
 2. Downloads the artifact, which fails on a digest mismatch with the artifact store. Then it checks the
    `SHA256SUMS` hash against the build job's `checksum` output, checks every file against `SHA256SUMS`, and
    requires exactly the expected set of files.
@@ -699,6 +701,8 @@ Besides the CI contract above:
 - **Tool manifest:** `.config/dotnet-tools.json` includes `cyclonedx`.
 - **NuGet:** a Trusted Publishing policy on nuget.org for `release.yml` with environment `nuget`.
 - **Signed tags:** release tags are signed annotated tags (`git tag -s`).
+- **Tag ruleset:** an active ruleset for the tags `v*` with *Restrict updates* and *Restrict deletions*. A release checks
+  the two rules; GitHub does not show it who may bypass them.
 - **Repository settings:**
   - *Enable release immutability*, so a published release's assets and tag can't change.
   - Limit the `nuget` environment's deployments to tags matching `v*.*.*`.

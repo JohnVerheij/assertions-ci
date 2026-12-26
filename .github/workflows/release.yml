@@ -18,7 +18,7 @@ jobs:
   release:
     name: GitHub release
     runs-on: ubuntu-latest
-    timeout-minutes: 20   # when GitHub is busy, each of the five reads of the tag check can take almost three minutes
+    timeout-minutes: 30   # when GitHub is busy, each of the seven reads of the tag check can take almost three minutes
     permissions:
       contents: write   # create the GitHub release (job-level perms override workflow-level)
 
@@ -29,7 +29,7 @@ jobs:
           persist-credentials: false
 
       - name: Verify tag
-        # A signed, annotated tag on a commit of the default branch.
+        # A signed, annotated tag on a commit of the default branch, which a ruleset keeps as it is.
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 scripts/verify_tag.py

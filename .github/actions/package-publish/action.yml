@@ -53,7 +53,8 @@ runs:
         exit "$FAILED"
 
     - name: Verify tag
-      # A signed, annotated tag v<version> that still points to the commit this run built, on the default branch.
+      # A signed, annotated tag v<version> that still points to the commit this run built, on the default branch, and that
+      # a ruleset keeps as it is.
       shell: bash
       env:
         GITHUB_TOKEN: ${{ github.token }}

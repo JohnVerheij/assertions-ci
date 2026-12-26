@@ -464,6 +464,12 @@ class WorkflowInputTests(_Base):
                    .replace("      release: true\n", "      release: true   # the \"only\" difference\n    # uses: a/package-ci.yml@v1\n"))
         self.assertEqual(self.workflows(release=release), [])
 
+    def test_a_comment_that_names_the_workflow_is_not_a_call(self):
+        lint = ("  lint:\n    # as for /package-ci.yml@v1\n#/package-ci.yml@v1\n"
+                "    uses: JohnVerheij/assertions-ci/.github/workflows/package-lint.yml@{sha} # as /package-ci.yml@{sha}\n")
+        self.assertEqual(self.workflows(ci=CI + lint, release=RELEASE.replace("jobs:\n", "jobs:\n" + lint)), [])
+        self.assertEqual(self.workflows(ci=lint, release=RELEASE), [])
+
     def test_an_expression_flagged_also_when_both_have_it(self):
         value = "${{ github.event_name == github.ref_name }}"
         error = ("input test-macos-arm64 of package-ci.yml is an expression, which can give a release another value than CI; "
@@ -496,6 +502,7 @@ class WorkflowInputTests(_Base):
         for release in (
             quoted,
             RELEASE.replace("    uses:", '    "uses":'),
+            RELEASE.replace("uses: JohnVerheij/", "uses: JohnVerheij#/"),
             RELEASE[:start] + "    with: { package: GrpcAssertions, release: true }\n" + RELEASE[end:],
             RELEASE[:start] + "    with: *inputs\n" + RELEASE[end:],
             RELEASE.replace("    with:", '    "with":'),

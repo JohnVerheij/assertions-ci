@@ -16,6 +16,22 @@ import verify_tag as verify
 REPO = "owner/LogAssertions.TUnit"
 TAG_SHA = "a" * 40
 COMMIT = "c" * 40
+LIST = f"/repos/{REPO}/rulesets?targets=tag&per_page=100"
+KEEP = ("deletion", "non_fast_forward", "update")
+
+
+def rulesets(*sets: dict) -> dict:
+    """The answers of GitHub for the rulesets of the repository, numbered from 1."""
+    answers: dict = {LIST: []}
+    for number, given in enumerate(sets, start=1):
+        values = {"name": f"Rules {number}", "target": "tag", "enforcement": "active", "rules": KEEP,
+                  "include": ["refs/tags/v*"], "exclude": [], **given}
+        listed = {"id": number, **{key: values[key] for key in ("name", "target", "enforcement")}}
+        answers[LIST].append(listed)
+        answers[f"/repos/{REPO}/rulesets/{number}"] = {
+            **listed, "conditions": {"ref_name": {key: values[key] for key in ("include", "exclude")}},
+            "rules": [{"type": rule} for rule in values["rules"]]}
+    return answers
 
 
 def api(*, ref_type="tag", verified=True, reason="valid", object_type="commit", commit=COMMIT,
@@ -29,6 +45,7 @@ def api(*, ref_type="tag", verified=True, reason="valid", object_type="commit", 
         },
         f"/repos/{REPO}": {"default_branch": default_branch},
         f"/repos/{REPO}/compare/{default_branch}...{commit}": {"status": status},
+        **rulesets({}),
     }
 
 
@@ -70,6 +87,7 @@ class CheckTests(unittest.TestCase):
         lines = run_check(api())
         self.assertIn("signature verified (valid)", lines[0])
         self.assertIn("is on main", lines[2])
+        self.assertEqual(lines[3], "kept as it is by: Rules 1")
 
     def test_commit_identical_to_the_default_branch_passes(self):
         run_check(api(status="identical"))
@@ -126,6 +144,43 @@ class CheckTests(unittest.TestCase):
     def test_missing_tag_fails(self):
         with self.assertRaisesRegex(ValueError, "HTTP 404"):
             run_check({})
+
+
+class RulesetTests(unittest.TestCase):
+    def rulesets(self, *sets: dict) -> list[str]:
+        return verify.keeping_rulesets(REPO, "refs/tags/v0.13.0", fetcher(rulesets(*sets)))
+
+    def test_one_ruleset_with_both_rules_is_enough(self):
+        self.assertEqual(self.rulesets({}), ["Rules 1"])
+
+    def test_two_rulesets_can_each_have_one_of_the_rules(self):
+        self.assertEqual(self.rulesets({"rules": ["update"]}, {"rules": ["update", "deletion"]}), ["Rules 1", "Rules 2"])
+
+    def test_a_ruleset_that_adds_nothing_is_not_named(self):
+        self.assertEqual(self.rulesets({"rules": ["required_signatures"]}, {}, {}), ["Rules 2"])
+
+    def test_patterns_that_name_the_tag(self):
+        for include in (["~ALL"], ["refs/tags/*"], ["refs/tags/v0.13.0"], ["refs/tags/x*", "refs/tags/v*.*.*"]):
+            with self.subTest(include=include):
+                self.assertEqual(self.rulesets({"include": include, "exclude": ["refs/tags/v1*"]}), ["Rules 1"])
+
+    def test_without_a_ruleset_for_the_tag_a_release_fails(self):
+        both = "stops deleting and moving v0.13.0, so the release could"
+        for sets in ([], [{"enforcement": "evaluate"}], [{"enforcement": "disabled"}], [{"target": "branch"}],
+                     [{"include": ["refs/tags/x*"]}], [{"include": ["refs/*"]}], [{"include": ["*"]}], [{"include": []}],
+                     [{"exclude": ["refs/tags/v0*"]}], [{"exclude": ["~ALL"]}], [{"rules": ["non_fast_forward"]}]):
+            with self.subTest(sets=sets), self.assertRaisesRegex(ValueError, both):
+                self.rulesets(*sets)
+
+    def test_a_rule_that_is_missing_is_named(self):
+        with self.assertRaisesRegex(ValueError, "stops moving v0.13.0"):
+            self.rulesets({"rules": ["deletion", "non_fast_forward"]})
+        with self.assertRaisesRegex(ValueError, "stops deleting v0.13.0"):
+            self.rulesets({"rules": ["update"]}, {"rules": ["update"]})
+
+    def test_the_check_of_a_tag_needs_one(self):
+        with self.assertRaisesRegex(ValueError, f"No active ruleset of {REPO} "):
+            run_check({**api(), **rulesets()})
 
 
 class MainTests(unittest.TestCase):
