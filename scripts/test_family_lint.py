@@ -417,12 +417,19 @@ class WorkflowInputTests(_Base):
         self.assertEqual(self.workflows(release=RELEASE.replace("      release: true\n", comments + "      release: true\n")), [])
 
     def test_a_boolean_in_quotes_is_text(self):
-        for value in ("'true'", '"true"', "'false'", '"false"'):
+        for value in ("'true'", '"true"', "'false'", '"false"', "'True'", '"FALSE"'):
             with self.subTest(value=value):
-                plain = value[1:-1]
+                plain = value[1:-1].lower()
                 self.assertEqual(self.workflows(ci=CI.replace("arm64: true", f"arm64: {plain}"),
                                                 release=RELEASE.replace("arm64: true", f"arm64: {value}")),
-                                 [f".github/workflows/release.yml: input test-macos-arm64 of package-ci.yml is '{plain}', in ci.yml it is {plain}"])
+                                 [f".github/workflows/release.yml: input test-macos-arm64 of package-ci.yml is '{value[1:-1]}', in ci.yml it is {plain}"])
+
+    def test_a_boolean_can_be_written_in_three_ways(self):
+        for yes, no in (("true", "false"), ("True", "False"), ("TRUE", "FALSE")):
+            with self.subTest(yes=yes):
+                self.assertEqual(self.workflows(release=RELEASE.replace("arm64: true", f"arm64: {yes}")), [])
+                self.assertEqual(self.workflows(release=RELEASE.replace("arm64: true", f"arm64: {no}")),
+                                 [".github/workflows/release.yml: input test-macos-arm64 of package-ci.yml is false, in ci.yml it is true"])
 
     def test_the_indentation_of_a_block_value_does_not_count(self):
         ci = CI.replace("      readme-samples: enforce\n", "      license-allowlist: |\n        A=MIT\n        B=MIT\n        C=MIT\n      readme-samples: enforce\n")

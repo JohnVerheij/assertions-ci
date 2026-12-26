@@ -47,6 +47,8 @@ WITH_RE = re.compile(r" *with:(?: +#.*)?$")
 # An input of a workflow call: a name, and a value on the same line, in quotes or not, or the | of a block value.
 INPUT_RE = re.compile(r""" *(?P<name>[a-z0-9-]+): +(?:(?P<block>[|][+-]?)|(?P<quote>['"])(?P<quoted>[^'"#\\]*)(?P=quote)"""
                       r"""|(?P<plain>[\w./$][^'"#]*?))(?: +#.*)?$""")
+# What a boolean input can be written as.
+BOOLEANS = ("true", "True", "TRUE", "false", "False", "FALSE")
 UNREADABLE_CALL = ("the inputs of package-ci.yml cannot be read; call it once, write the keys of its job and of with: without "
                    "quotes and each on a line of its own, a value of more lines as a | block, and no quote or # in another value")
 VER_LOOSE = re.compile(rf"^## \[({VERSION})\]")
@@ -424,8 +426,8 @@ def _package_ci_inputs(path: str) -> 'dict[str, str] | None':
 
 def _read_inputs(lines: list[str]) -> dict[str, str]:
     """The inputs in the lines below with:. A line of a block value counts whatever it starts with, also a #. It starts with
-    as many spaces as the first line of the value, or more; a comment with fewer ends the value. A true or false in quotes
-    keeps them: it is text, and no value for a boolean input."""
+    as many spaces as the first line of the value, or more; a comment with fewer ends the value. A boolean, which can also be
+    written as True or TRUE, comes in small letters; one in quotes keeps them: it is text, and no value for a boolean input."""
     inputs: dict[str, str] = {}
     name = block = ""
     outer = 0
@@ -440,9 +442,9 @@ def _read_inputs(lines: list[str]) -> dict[str, str]:
             if not found:
                 raise ValueError(UNREADABLE_CALL)
             name, block, outer = found["name"], found["block"] or "", _depth(line)
-            inputs[name] = found["quoted"] or found["plain"] or ""
-            if found["quoted"] in ("true", "false"):
-                inputs[name] = f"'{inputs[name]}'"
+            inputs[name] = value = found["quoted"] or found["plain"] or ""
+            if value in BOOLEANS:
+                inputs[name] = f"'{value}'" if found["quoted"] else value.lower()
     return inputs
 
 
