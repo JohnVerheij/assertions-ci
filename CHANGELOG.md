@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-26: every system by its own input, and a stricter release
+
+Major release. The input `test-macos` is gone, and two jobs that rulesets require have a new name. So Renovate's update of
+the pins needs a commit next to it, and the ruleset of `main` changes just before that pull request is merged:
+`ci / Build, test & pack (Linux x64)` and `ci / Test (Windows x64)` replace `ci / Build, test & pack (Linux)` and
+`ci / Test (Windows)`. A release also needs a ruleset that keeps the tags as they are (see
+[Adopting 2.0.0](README.md#adopting-200-in-a-package-repository)). No shared file changes, so `family_sync.py` has nothing
+to write.
+
 ### Added
 
 - **Reads from the network are tried again.** The dependency minimum gate and the check of a release's tag read
@@ -545,7 +554,8 @@ Linux and the Codecov OIDC upload.
 - **actionlint** and **script test** workflows; zizmor and CodeQL now run on every change, so all four can be
   required status checks.
 
-[unreleased]: https://github.com/JohnVerheij/assertions-ci/compare/v1.15.0...HEAD
+[unreleased]: https://github.com/JohnVerheij/assertions-ci/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/JohnVerheij/assertions-ci/compare/v1.15.0...v2.0.0
 [1.15.0]: https://github.com/JohnVerheij/assertions-ci/compare/v1.14.0...v1.15.0
 [1.14.0]: https://github.com/JohnVerheij/assertions-ci/compare/v1.13.0...v1.14.0
 [1.13.0]: https://github.com/JohnVerheij/assertions-ci/compare/v1.12.0...v1.13.0
