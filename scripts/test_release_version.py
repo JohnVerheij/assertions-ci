@@ -65,6 +65,15 @@ class ReadVersionTests(RepoTestCase):
                          '</Project>')
         self.assertEqual(gate.read_version(path), "1.2.3")
 
+    def test_a_version_in_a_choose_counts(self):
+        path = os.path.join(self.root, "A.csproj")
+        for first, found in (("", ["2.0.0"]), ("<PropertyGroup><Version>1.0.0</Version></PropertyGroup>", ["1.0.0", "2.0.0"])):
+            with self.subTest(first=first):
+                with open(path, "w", encoding="utf-8") as handle:
+                    handle.write(f'<Project>{first}<Choose><When Condition="true"><PropertyGroup><Version>2.0.0</Version>'
+                                 '</PropertyGroup></When></Choose></Project>')
+                self.assertEqual(gate.declared_versions(path), found)
+
     def test_two_versions_fail(self):
         write_project(self.root, "A", "<Version>1.0.0</Version><Version>2.0.0</Version>")
         with self.assertRaisesRegex(ValueError, "found 2"):

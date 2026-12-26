@@ -99,6 +99,18 @@ class CheckTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "but this run built"):
             run_check(api(), sha="d" * 40)
 
+    def test_a_tag_that_moves_during_the_check_fails(self):
+        fetch = fetcher(api())
+        moved = {"object": {"type": "tag", "sha": "b" * 40}}
+        reads = []
+
+        def fetch_and_move(path: str) -> dict:
+            reads.append(path)
+            return moved if reads.count(path) > 1 else fetch(path)
+
+        with self.assertRaisesRegex(ValueError, "v0.13.0 was moved during this check"):
+            verify.check(REPO, "refs/tags/v0.13.0", COMMIT, "0.13.0", fetch_and_move)
+
     def test_commit_ahead_of_the_default_branch_fails(self):
         with self.assertRaisesRegex(ValueError, "not on main .*ahead"):
             run_check(api(status="ahead"))

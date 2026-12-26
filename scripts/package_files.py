@@ -4,16 +4,19 @@
 Usage: package_files.py <package.nupkg>...
 
 EXPECTED_FILES names the files, one path per line. Each must be in one of the packages: an analyzer can be in the core
-package or in the adapter. NuGet imports build/<package>.props and build/<package>.targets (also from buildTransitive/ and
-buildMultiTargeting/) only from the package of that name, so for a file named after one of the packages only that package
-counts. Exit 1 when a file is missing, with the files of each package.
+package or in the adapter, as a project that references only the adapter gets the analyzers of both, also when its
+dependency on the core package has exclude="Build,Analyzers". NuGet imports build/<package>.props and
+build/<package>.targets (also from buildTransitive/ and buildMultiTargeting/) only from the package of that name, so for a
+file named after one of the packages only that package counts. Exit 1 when a file is missing, with the files of each
+package.
 """
 import os
 import re
 import sys
 import zipfile
 
-BUILD_FILE_RE = re.compile(r"build[^/]*/(?:[^/]+/)?(?P<package>[^/]+)\.(?:props|targets)")
+# NuGet still reads buildCrossTargeting, the first name of buildMultiTargeting.
+BUILD_FILE_RE = re.compile(r"build(?:Transitive|MultiTargeting|CrossTargeting)?/(?:[^/]+/)?(?P<package>[^/]+)\.(?:props|targets)")
 NUSPEC_RE = re.compile(r"(?P<package>[^/]+)\.nuspec")
 
 

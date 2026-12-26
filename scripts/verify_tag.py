@@ -4,7 +4,8 @@ Runs before anything is published, through the GitHub REST API:
 - refs/tags/v<version> must point to an annotated tag object (a lightweight tag carries no signature);
 - GitHub must report the tag's signature as verified;
 - the tag must point to the commit the run built (GITHUB_SHA), so it was not moved after the build;
-- that commit must be on the default branch.
+- that commit must be on the default branch;
+- after all that, the tag must still be the one that was checked: a read that is tried again can take minutes.
 
 Environment:
   GITHUB_REPOSITORY  owner/name
@@ -63,7 +64,8 @@ def tag_name(ref: str, expected_version: str) -> str:
 def check(repo: str, ref: str, sha: str, expected_version: str, fetch: Fetch) -> list[str]:
     tag = tag_name(ref, expected_version)
     quoted = urllib.parse.quote(tag, safe="")
-    target = fetch(f"/repos/{repo}/git/ref/tags/{quoted}")["object"]
+    ref_path = f"/repos/{repo}/git/ref/tags/{quoted}"
+    target = fetch(ref_path)["object"]
     if target["type"] != "tag":
         raise ValueError(f"{tag} is a lightweight tag; release tags must be annotated and signed (git tag -s)")
 
@@ -81,6 +83,8 @@ def check(repo: str, ref: str, sha: str, expected_version: str, fetch: Fetch) ->
     status = fetch(f"/repos/{repo}/compare/{urllib.parse.quote(default_branch, safe='')}...{commit}")["status"]
     if status not in ON_DEFAULT_BRANCH:
         raise ValueError(f"{tag} points to {commit}, which is not on {default_branch} (compare status: {status})")
+    if fetch(ref_path)["object"]["sha"] != target["sha"]:
+        raise ValueError(f"{tag} was moved during this check")
 
     tagger = tag_object.get("tagger") or {}
     return [

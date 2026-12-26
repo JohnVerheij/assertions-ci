@@ -18,7 +18,7 @@ jobs:
   release:
     name: GitHub release
     runs-on: ubuntu-latest
-    timeout-minutes: 10   # GitHub's answers can take a while: each read is tried four times
+    timeout-minutes: 20   # when GitHub is busy, each of the five reads of the tag check can take almost three minutes
     permissions:
       contents: write   # create the GitHub release (job-level perms override workflow-level)
 

@@ -201,7 +201,7 @@ Besides the tests, `package-ci.yml` checks what a consumer gets:
 | NuGet package validation | [Meziantou's validator](https://github.com/meziantou/Meziantou.Framework) on every packed package: SourceLink and a deterministic build, symbols whose sources resolve, XML documentation, readme, license, repository metadata, tags, optimized assemblies. An icon is required from version 1.0.0. When all it reports is addresses that gave no answer for a moment (HTTP 408, 429 or 5xx on a source file, a broken connection, or a project page that cannot be read), it runs again after 15, 30 and 60 seconds, but no new run starts more than five minutes after the first one, and it fails when that did not help. For a project page the tool does not say what the answer was, so a wrong address runs again too, and the error then says to check it. The tool's version is pinned in the workflow and updated by Renovate here |
 | Dependency minimums | `scripts/dependency_minimums.py` compares the dependency minimums of each packed package with those of its baseline: the highest version on nuget.org that is not above the packed one (the version before it, or the version itself once it is published; a release is never compared with a preview), in each target framework the baseline also has. A raised minimum reaches every consumer, so an entry of the version's CHANGELOG section (a paragraph, also one wrapped over several lines, such as a list item; a heading; or a table row) must name the dependency in code formatting and give its new minimum, not as the old one after "from", as in ``- **`TUnit.Assertions`** and **`TUnit.Core`** minimum versions raised from 1.85.0 to 1.90.2.`` For a package version that is not on nuget.org yet, a missing entry fails a release build and any build whose CHANGELOG has a heading for the version, also an empty one (a release pull request). On other builds it is a notice. A package version that is already on nuget.org, after its release or as one package of a partly published release, is compared with itself as published, so a dependency update since then is a notice. A notice gives the entry the next release needs, so the update still merges, and that entry under `[Unreleased]` answers it. A failure to read nuget.org, after four tries, fails a release build only; an unreadable CHANGELOG or package (also a packed version or dependency minimum that is not a version), or packed packages that differ in version, fail every build. The adapter's dependency on its own core package is not checked |
 | XML documentation | `scripts/xmldoc_check.py` on the packed XML documentation, which is what an IDE shows: an empty member, a generator placeholder summary (`Generated extension method for ...`), or an `<inheritdoc cref>` (also one inside `<summary>`) that leads to no summary. A summary with only a reference such as `<see cref>` counts. A target is resolved in the same framework where it exists; a member of a documented type without an entry of its own is reported, any other target outside the packages (TUnit, the .NET libraries) is not checked |
-| Package contents | `scripts/package_files.py` when `expected-package-files` is given: a path that is in none of the packed packages. NuGet imports `build/<package>.props` and `build/<package>.targets` (also from `buildTransitive/` and `buildMultiTargeting/`) only from the package of that name, so for a file named after one of the packages only that package counts |
+| Package contents | `scripts/package_files.py` when `expected-package-files` is given: a path that is in none of the packed packages. An analyzer can be in the core package: a project that references only the adapter gets it too. NuGet imports `build/<package>.props` and `build/<package>.targets` (also from `buildTransitive/` and `buildMultiTargeting/`) only from the package of that name, so for a file named after one of the packages only that package counts |
 | .NET release gate | `scripts/net_line_gate.py` on the restore output of `src/*`: per target framework, a package that ships to consumers (the license gate's walk) and ships one version per .NET release must not be newer than the framework. Microsoft.Extensions.Logging 11.0.0 in the `net10.0` dependencies fails it. Such a package is a `System.*`, `Microsoft.Extensions.*`, `Microsoft.AspNetCore.*`, `Microsoft.Bcl.*`, `Microsoft.NETCore.*` or `Microsoft.Win32.*` package whose `.nuspec` repository is `dotnet/dotnet`, `dotnet/runtime`, `dotnet/aspnetcore` or `dotnet/extensions`; a package whose `.nuspec` names no repository is not checked. Build-only packages (PrivateAssets=all, such as SourceLink) are not checked either |
 | README code samples | See below; `report` by default |
 
@@ -508,7 +508,8 @@ next to it and a change of the ruleset.
 
 1. In `ci.yml` and `release.yml`, on the pull request that moves the pins to 2.0.0: remove `test-macos: false`. A package
    that tested on macOS until now, without that line, passes `test-macos-arm64: true`; without it, it no longer does. One
-   whose results can differ on an ARM processor can add `test-linux-arm64: true` (see [Jobs](#jobs)).
+   whose results can differ on an ARM processor can add `test-linux-arm64: true` (see [Jobs](#jobs)). In `release.yml`,
+   give the publish job `timeout-minutes: 30`: the tag check can now wait for GitHub.
 2. Run `family_lint.py`. It now reports an input that `ci.yml` and `release.yml` do not both pass, a project file whose
    `<Version>` differs from the others or is behind `CHANGELOG.md`, and an `[unreleased]` link that does not compare from
    the newest version.
@@ -598,7 +599,7 @@ jobs:
     needs: build
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30   # when GitHub is busy, each of the five reads of the tag check can take almost three minutes
     permissions:
       contents: write       # GitHub release
       id-token: write       # NuGet Trusted Publishing and Sigstore signing
@@ -641,7 +642,8 @@ release build before the contract job.
 ### What `package-publish` does
 
 1. Checks that the tag is an annotated tag with a signature GitHub verifies, that it still points to the commit
-   the build job built, and that this commit is on the default branch.
+   the build job built, and that this commit is on the default branch. At the end it reads the tag once more, as a read
+   that is tried again can take minutes.
 2. Downloads the artifact, which fails on a digest mismatch with the artifact store. Then it checks the
    `SHA256SUMS` hash against the build job's `checksum` output, checks every file against `SHA256SUMS`, and
    requires exactly the expected set of files.

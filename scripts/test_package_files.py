@@ -30,14 +30,14 @@ class MissingTests(unittest.TestCase):
 
     def test_a_build_file_in_the_package_of_another_name_flagged(self):
         for path in ("build/A.TUnit.props", "buildTransitive/A.TUnit.targets", "buildMultiTargeting/A.TUnit.props",
-                     "build/net10.0/A.TUnit.targets"):
+                     "buildCrossTargeting/A.TUnit.props", "build/net10.0/A.TUnit.targets"):
             with self.subTest(path=path):
                 self.assertEqual(self.missing(path, core=[path]), [f"{path} is in A; NuGet imports it only from A.TUnit"])
                 self.assertEqual(self.missing(path, adapter=[path]), [])
                 self.assertEqual(self.missing(path, core=[path], adapter=[path]), [])
 
     def test_a_file_with_another_role_counts_in_either_package(self):
-        for path in ("build/Helper.targets", "content/build/A.TUnit.targets", "build/A.TUnit.txt"):
+        for path in ("build/Helper.targets", "content/build/A.TUnit.targets", "build/A.TUnit.txt", "buildTools/A.TUnit.targets"):
             with self.subTest(path=path):
                 self.assertEqual(self.missing(path, core=[path]), [])
 

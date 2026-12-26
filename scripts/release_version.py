@@ -31,10 +31,10 @@ def parse_flag(name: str, value: str) -> bool:
 
 
 def declared_versions(csproj_path: str) -> list[str]:
-    """The <Version> properties of a project file that are not empty, with or without the XML namespace of MSBuild. The
-    <Version> of a package reference is no property of the project."""
+    """The <Version> properties of a project file that are not empty, in any <PropertyGroup>, also one in a <Choose>, with or
+    without the XML namespace of MSBuild. The <Version> of a package reference is no property of the project."""
     root = ET.parse(csproj_path).getroot()
-    texts = [(prop.text or "").strip() for group in root.findall("{*}PropertyGroup") for prop in group.findall("{*}Version")]
+    texts = [(prop.text or "").strip() for group in root.findall(".//{*}PropertyGroup") for prop in group.findall("{*}Version")]
     return [text for text in texts if text]
 
 

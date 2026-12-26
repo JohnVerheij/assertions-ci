@@ -11,7 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Reads from the network are tried again.** The dependency minimum gate and the check of a release's tag read
   nuget.org and GitHub, and one busy answer (HTTP 408, 429 or 5xx) or broken connection used to count as a failure.
-  They now try three more times, after 5, 15 and 30 seconds (`scripts/http_retry.py`).
+  They now try three more times, after 5, 15 and 30 seconds (`scripts/http_retry.py`). As that can take minutes,
+  `scripts/verify_tag.py` reads the tag once more at the end, and fails when it was moved in the meantime.
 - **The NuGet package validation runs again** when all it reports is addresses that gave no answer for a moment, such
   as a source file on GitHub (HTTP 503): after 15, 30 and 60 seconds, with no new run after five minutes. A missing
   source file (HTTP 404) and any other error still fail at once. A project or repository page that cannot be read runs
@@ -35,8 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`expected-package-files`** looks in every packed package, where it looked in the adapter package only. A package whose
   analyzers are in its core package can now have them checked too. A file such as `build/<package>.targets` must be in the
   package of that name, as NuGet imports it from no other (`scripts/package_files.py`).
-- **The version gate of a release** reads `<Version>` as a property only: one inside a `PackageReference` no longer counts,
-  and a project file with the XML namespace of MSBuild is read too.
+- **The version gate of a release** reads `<Version>` as a property only: one inside a `PackageReference` no longer counts.
+  A property inside a `<Choose>` does, and a project file with the XML namespace of MSBuild is read too.
 - **`scripts/nuget_validation.py`** replaces `nuget_validation_report.py`: it runs the tool itself instead of reading
   the file the tool wrote.
 
