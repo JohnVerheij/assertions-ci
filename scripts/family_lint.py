@@ -6,7 +6,7 @@ Usage: family_lint.py [<repo root>]  (default: the current directory)
 Checks, each exit 1 on a violation:
 - CHANGELOG.md follows Keep a Changelog and the family conventions; its [unreleased] link compares from the newest
   version in the file;
-- every src/**/*.csproj has the same <Version>, and CHANGELOG.md has no newer one;
+- every src/**/*.csproj has the same <Version>, one the version gate of a release takes, and CHANGELOG.md has no newer one;
 - ci.yml and release.yml give package-ci.yml the same inputs, except release;
 - every src/**/*.csproj <PackageTags> follows the two-variant order;
 - American English: no known British spellings in tracked text files (a word list; release history and snapshot
@@ -27,6 +27,7 @@ import subprocess
 import sys
 import urllib.parse
 import xml.etree.ElementTree as ElementTree
+from collections.abc import Iterable
 
 # The sibling module family_sync, also when Python runs isolated (-I), which leaves the script's folder off sys.path.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -39,9 +40,15 @@ ORDER = ["Added", "Changed", "Deprecated", "Removed", "Fixed", "Security"]
 VERSION = r"\d+\.\d+\.\d+(?:-preview\.[1-9]\d*)?"
 VER_RE = re.compile(rf"^## \[({VERSION})\] - \d{{4}}-\d{{2}}-\d{{2}}: \S.*$")
 PACKAGE_CI_RE = re.compile(r" *uses: +JohnVerheij/assertions-ci/\.github/workflows/package-ci\.yml@")
-COMMENT_RE = re.compile(r"(?:^|\s)#.*")
-UNREADABLE_CALL = ("the inputs of package-ci.yml cannot be read; write uses: without quotes, and below with: each input on a "
-                   "line of its own, without a # in its value")
+JOB_RE = re.compile(r" *[\w-]+:(?: +#.*)?$")
+# A line of a job at the depth of its keys: a key, or an item of a list.
+JOB_KEY_RE = re.compile(r" *(?:(?P<name>[a-z-]+):(?: |$)|- )")
+WITH_RE = re.compile(r" *with:(?: +#.*)?$")
+# An input of a workflow call: a name, and a value on the same line, in quotes or not, or the | or > of a block value.
+INPUT_RE = re.compile(r""" *(?P<name>[a-z0-9-]+): +(?:(?P<block>[|>][+-]?)|(?P<quote>['"])(?P<quoted>[^'"#\\]*)(?P=quote)"""
+                      r"""|(?P<plain>[\w./$][^'"#]*?))(?: +#.*)?$""")
+UNREADABLE_CALL = ("the inputs of package-ci.yml cannot be read; call it once, write the keys of its job and of with: without "
+                   "quotes and each on a line of its own, and no quote or # in a value")
 VER_LOOSE = re.compile(rf"^## \[({VERSION})\]")
 FOOT_RE = re.compile(rf"^\[({VERSION})\]:(\s*)(\S.*?)\s*$")
 UNREL_FOOT_RE = re.compile(r"^\[[Uu]nreleased\]:(\s*)(\S.*?)\s*$")
@@ -346,10 +353,14 @@ def lint_versions(root: str) -> list[str]:
         declared.setdefault(versions[0] if versions else "none", []).append(os.path.basename(path))
     if issues:
         return issues
+    if not declared:
+        return []
     if len(declared) > 1:
         listed = "; ".join(f"{version} in {', '.join(names)}" for version, names in declared.items())
         return [f"src: the projects differ in <Version>: {listed}"]
-    version = next(iter(declared), "")
+    version = next(iter(declared))
+    if not release_version.SEMVER.match(version):
+        return [f"src: <Version> is {version}, and a release needs one such as 1.2.0"]
     newest = max(_changelog_versions(root), key=_ver, default=None)
     if newest and re.fullmatch(VERSION, version) and _ver(newest) > _ver(version):
         return [f"src: <Version> is {version}, and CHANGELOG.md has a section for {newest}"]
@@ -376,40 +387,67 @@ def lint_workflows(root: str) -> list[str]:
     ci, release = calls
     if ci is None or release is None:
         return []
-    return [f".github/workflows/release.yml: input {name} of package-ci.yml is {release.get(name, 'not set')}, "
-            f"in ci.yml it is {ci.get(name, 'not set')}"
+    return [f".github/workflows/release.yml: input {name} of package-ci.yml is {release.get(name, 'not set') or 'empty'}, "
+            f"in ci.yml it is {ci.get(name, 'not set') or 'empty'}"
             for name in sorted((ci.keys() | release.keys()) - {"release"}) if ci.get(name) != release.get(name)]
 
 
 def _package_ci_inputs(path: str) -> 'dict[str, str] | None':
     """The inputs of the job of a workflow that calls package-ci.yml, without comments and quotes; None without such a job.
-    A value of more than one line is one text with spaces. This reads the way the family writes its workflows, not all of
-    YAML: a ValueError says that a call is written in another way, as the inputs could then differ unseen."""
-    lines = [COMMENT_RE.sub("", line).rstrip() for line in _read(path).splitlines()] if os.path.isfile(path) else []
-    lines = [line for line in lines if line]
-    call = next((number for number, line in enumerate(lines) if PACKAGE_CI_RE.match(line)), None)
-    if call is None:
-        if any("/package-ci.yml@" in line for line in lines):
-            raise ValueError(UNREADABLE_CALL)
+    This reads the way the family writes its workflows, not all of YAML. A ValueError says that something of the call is
+    written in another way, as a difference could then go unseen."""
+    lines = [line.rstrip() for line in _read(path).splitlines() if line.strip()] if os.path.isfile(path) else []
+    calls = [number for number, line in enumerate(lines) if "/package-ci.yml@" in line and not _is_comment(line)]
+    if not calls:
         return None
-    depth = _depth(lines[call])
-    first = next(number for number in range(call, -1, -1) if number == 0 or _depth(lines[number - 1]) < depth)
-    job = list(itertools.takewhile(lambda line: _depth(line) >= depth, lines[first:]))
-    given = list(itertools.dropwhile(lambda line: not line.startswith(" " * depth + "with:"), job))
-    if given and given[0].strip() != "with:":
+    call = calls[0]
+    if len(calls) > 1 or not PACKAGE_CI_RE.match(lines[call]):
         raise ValueError(UNREADABLE_CALL)
-    given = list(itertools.takewhile(lambda line: _depth(line) > depth, itertools.islice(given, 1, None)))
-    inputs: dict[str, str] = {}
-    name = ""
-    for line in given:
-        if _depth(line) == _depth(given[0]):
-            name, _, value = (part.strip() for part in line.partition(":"))
-            if value[:1] in ("'", '"') and (len(value) == 1 or value[-1] != value[0]):
+    depth = _depth(lines[call])
+    header = call - 1 - len(_deeper(reversed(lines[:call]), depth - 1))
+    if header < 0 or not JOB_RE.match(lines[header]):
+        raise ValueError(UNREADABLE_CALL)
+    job = _deeper(lines[header + 1:], depth - 1)
+    keys = {}
+    for number, line in enumerate(job):
+        if _depth(line) == depth and not _is_comment(line):
+            key = JOB_KEY_RE.match(line)
+            if not key:
                 raise ValueError(UNREADABLE_CALL)
-            inputs[name] = value.strip("'\"")
-        else:
-            inputs[name] += " " + line.strip()
+            keys[key["name"]] = number
+    if "with" not in keys:
+        return {}
+    if not WITH_RE.match(job[keys["with"]]):
+        raise ValueError(UNREADABLE_CALL)
+    return _read_inputs(_deeper(job[keys["with"] + 1:], depth))
+
+
+def _read_inputs(lines: list[str]) -> dict[str, str]:
+    """The inputs in the lines below with:. A line of a block value (| or >) counts whatever it starts with, also a #. It
+    starts with as many spaces as the first line of the value, or more."""
+    inputs: dict[str, str] = {}
+    name = block = ""
+    outer = 0
+    for line in lines:
+        if block and _depth(line) > outer:
+            outer = outer if inputs[name] else _depth(line) - 1
+            inputs[name] = f"{inputs[name]} {block} {line.strip()}".lstrip()
+        elif not _is_comment(line):
+            found = INPUT_RE.match(line)
+            if not found:
+                raise ValueError(UNREADABLE_CALL)
+            name, block, outer = found["name"], found["block"] or "", _depth(line)
+            inputs[name] = found["quoted"] or found["plain"] or ""
     return inputs
+
+
+def _deeper(lines: Iterable[str], depth: int) -> list[str]:
+    """The first lines that start with more spaces than depth. A comment does not end them."""
+    return list(itertools.takewhile(lambda line: _depth(line) > depth or _is_comment(line), lines))
+
+
+def _is_comment(line: str) -> bool:
+    return line.lstrip().startswith("#")
 
 
 def _depth(line: str) -> int:

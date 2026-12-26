@@ -406,36 +406,12 @@ jobs:
         run: python3 .assertions-ci/scripts/xmldoc_check.py ./artifacts/*.nupkg
 
       - name: Verify package contents
-        # Assets that unit tests cannot see (for example build/*.targets, or the analyzers) but consumers depend on. An
-        # analyzer can be in the core package or in the adapter, so each path counts in either.
+        # Files that unit tests cannot see (for example build/*.targets, or the analyzers) but consumers depend on, each in
+        # one of the packages (scripts/package_files.py).
         if: inputs.expected-package-files != ''
         env:
-          EXPECTED: ${{ inputs.expected-package-files }}
-        run: |
-          MISSING=0
-          while IFS= read -r ENTRY; do
-            ENTRY=$(echo "$ENTRY" | xargs)
-            [ -z "$ENTRY" ] && continue
-            FOUND=""
-            for NUPKG in ./artifacts/*.nupkg; do
-              if grep -qxF "$ENTRY" <<< "$(unzip -Z1 "$NUPKG")"; then
-                FOUND="$(basename "$NUPKG")"
-              fi
-            done
-            if [ -n "$FOUND" ]; then
-              echo "OK: $ENTRY in $FOUND"
-            else
-              echo "::error::$ENTRY is in none of the packages"
-              MISSING=1
-            fi
-          done <<< "$EXPECTED"
-          if [ "$MISSING" -ne 0 ]; then
-            for NUPKG in ./artifacts/*.nupkg; do
-              echo "$NUPKG:"
-              unzip -Z1 "$NUPKG"
-            done
-            exit 1
-          fi
+          EXPECTED_FILES: ${{ inputs.expected-package-files }}
+        run: python3 .assertions-ci/scripts/package_files.py ./artifacts/*.nupkg
 
       - name: External-consumer smoke test
         # The smoke project consumes the adapter only through PackageReference, from the just-packed local

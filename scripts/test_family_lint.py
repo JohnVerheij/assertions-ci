@@ -329,12 +329,13 @@ class VersionTests(_Base):
     def test_without_a_changelog_only_the_projects_are_compared(self):
         self.assertEqual(self.repo("1.0.0", "1.0.0", changelog=None), [])
 
-    def test_a_version_that_is_not_written_out_is_not_compared_with_the_changelog(self):
-        self.assertEqual(self.repo("$(FamilyVersion)", "$(FamilyVersion)"), [])
+    def test_a_version_that_the_version_gate_does_not_take_flagged(self):
+        self.assertEqual(self.repo("$(FamilyVersion)", "$(FamilyVersion)"),
+                         ["src: <Version> is $(FamilyVersion), and a release needs one such as 1.2.0"])
+        self.assertEqual(self.repo(None, None), ["src: <Version> is none, and a release needs one such as 1.2.0"])
 
-    def test_a_repository_without_projects_or_versions_is_fine(self):
+    def test_a_repository_without_projects_is_fine(self):
         self.assertEqual(self.repo(), [])
-        self.assertEqual(self.repo(None, None), [])
 
 
 CI = """name: CI
@@ -395,18 +396,85 @@ class WorkflowInputTests(_Base):
     def test_another_line_in_a_value_flagged(self):
         self.assertEqual(self.workflows(release=RELEASE.replace("        buildTransitive/A.targets\n", "")),
                          [".github/workflows/release.yml: input expected-package-files of package-ci.yml is | build/A.targets, "
-                          "in ci.yml it is | build/A.targets buildTransitive/A.targets"])
+                          "in ci.yml it is | build/A.targets | buildTransitive/A.targets"])
+
+    def test_a_number_sign_in_a_block_value_is_part_of_it(self):
+        for line in ("        # buildTransitive/A.targets\n", "        buildTransitive/A.targets # both\n"):
+            with self.subTest(line=line):
+                value = line.strip()
+                self.assertEqual(self.workflows(release=RELEASE.replace("        buildTransitive/A.targets\n", line)),
+                                 [f".github/workflows/release.yml: input expected-package-files of package-ci.yml is | build/A.targets | {value}, "
+                                  "in ci.yml it is | build/A.targets | buildTransitive/A.targets"])
+
+    def test_a_comment_that_ends_a_block_value_is_no_part_of_it(self):
+        for line in ("       # one space less than the value\n", "      # as deep as the inputs\n", "# at the start\n"):
+            with self.subTest(line=line):
+                self.assertEqual(self.workflows(release=RELEASE.replace("      release: true\n", line + "      release: true\n")), [])
+
+    def test_the_indentation_of_a_block_value_does_not_count(self):
+        ci = CI.replace("      readme-samples: enforce\n", "      license-allowlist: |\n        A=MIT\n        B=MIT\n        C=MIT\n      readme-samples: enforce\n")
+        release = RELEASE.replace("        build", "          build").replace(
+            "      release: true\n", "      license-allowlist: |\n       A=MIT\n         B=MIT\n       C=MIT\n      release: true\n")
+        self.assertEqual(self.workflows(ci=ci, release=release), [])
+
+    def test_two_paths_on_one_line_are_not_two_lines(self):
+        release = RELEASE.replace("build/A.targets\n        build", "build/A.targets build")
+        self.assertEqual(self.workflows(release=release),
+                         [".github/workflows/release.yml: input expected-package-files of package-ci.yml is "
+                          "| build/A.targets buildTransitive/A.targets, in ci.yml it is | build/A.targets | buildTransitive/A.targets"])
 
     def test_a_call_without_inputs_has_none(self):
         call = "jobs:\n  build:\n    uses: JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@{sha}\n"
         self.assertEqual(self.workflows(ci=call, release=call), [])
-        self.assertEqual(self.workflows(ci=call.replace("jobs:\n  build:\n    uses", "uses"), release=call), [])
+        self.assertEqual(self.workflows(ci=call + "    with:\n", release=call), [])
+
+    def test_the_inputs_of_another_job_do_not_count(self):
+        call = "jobs:\n  build:\n    uses: JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@{sha}\n"
+        other = "  other:\n    runs-on: ubuntu-latest\n    with:\n      package: Unrelated\n"
+        self.assertEqual(self.workflows(ci=call + other, release=call), [])
+        self.assertEqual(self.workflows(ci=call.replace("  build:\n", other + "  build:\n"), release=call), [])
+
+    def test_comments_and_lists_in_the_job_are_fine(self):
+        release = (RELEASE.replace("    with:\n", "    needs:\n    - gate\n# At the start of the line.\n    with:   # as in ci.yml\n# Another.\n")
+                   .replace("      release: true\n", "      release: true   # the \"only\" difference\n    # uses: a/package-ci.yml@v1\n"))
+        self.assertEqual(self.workflows(release=release), [])
+
+    def test_an_empty_value_is_not_the_same_as_no_input(self):
+        self.assertEqual(self.workflows(release=RELEASE.replace("'enforce'", "''")),
+                         [".github/workflows/release.yml: input readme-samples of package-ci.yml is empty, in ci.yml it is enforce"])
+
+    def test_a_block_value_without_lines_is_empty(self):
+        ci = CI.replace("      readme-samples:", "      license-allowlist: |\n      readme-samples:")
+        self.assertEqual(self.workflows(ci=ci, release=RELEASE.replace("      release: true\n", "      license-allowlist: ''\n      release: true\n")), [])
 
     def test_a_call_in_another_form_flagged(self):
-        flow = RELEASE[:RELEASE.index("    with:")] + "    with: { package: GrpcAssertions, release: true }\n" + RELEASE[RELEASE.index("    uses:"):]
+        start, end = RELEASE.index("    with:"), RELEASE.index("    uses:")
         quoted = RELEASE.replace("uses: JohnVerheij", 'uses: "JohnVerheij').replace("@{sha}", '@{sha}"')
-        for release in (flow, quoted, RELEASE.replace("'enforce'", "'enforce #1'"), RELEASE.replace("'enforce'", '"')):
+        for release in (
+            quoted,
+            RELEASE.replace("    uses:", '    "uses":'),
+            RELEASE[:start] + "    with: { package: GrpcAssertions, release: true }\n" + RELEASE[end:],
+            RELEASE[:start] + "    with: *inputs\n" + RELEASE[end:],
+            RELEASE.replace("    with:", '    "with":'),
+            RELEASE.replace("    with:", "    with :"),
+            RELEASE.replace("      package:", '      "package":'),
+            RELEASE.replace("'enforce'", "'enforce #1'"),
+            RELEASE.replace("'enforce'", '"'),
+            RELEASE.replace("'enforce'", "'enforce\""),
+            RELEASE.replace("'enforce'", "enforce#1"),
+            RELEASE.replace("'enforce'", '"enf\\x6frce"'),
+            RELEASE.replace("'enforce'", "*mode"),
+            RELEASE.replace("'enforce'", "[enforce]"),
+            RELEASE.replace("      package: GrpcAssertions\n", "      package:\n        GrpcAssertions\n"),
+            RELEASE.replace("      package: GrpcAssertions\n", "      package: Grpc\n        Assertions\n"),
+            RELEASE.replace("'enforce'", "'enf\norce'"),
+            RELEASE.replace("files: |\n", "files: |2\n"),
+            RELEASE.replace("  build:\n", "  build: &build\n"),
+            RELEASE[RELEASE.index("    with:"):] + "  last:\n",
+            RELEASE + RELEASE[RELEASE.index("  build:"):].replace("build:", "second:").replace("GrpcAssertions", "Other"),
+        ):
             with self.subTest(release=release):
+                self.assertNotEqual(release, RELEASE)
                 self.assertEqual(self.workflows(release=release), [f".github/workflows/release.yml: {fl.UNREADABLE_CALL}"])
         self.assertEqual(self.workflows(ci=quoted), [f".github/workflows/ci.yml: {fl.UNREADABLE_CALL}"])
 

@@ -19,7 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Three lint checks for a release.** The `[unreleased]` link of the CHANGELOG must compare from the newest version in
   the file. All projects under `src/` must have the same `<Version>`, once, and not behind the CHANGELOG. And `ci.yml`
   and `release.yml` must pass the same inputs to `package-ci.yml`, except `release`, so that a release passes the gates
-  and the systems of CI.
+  and the systems of CI. The lint reads that call in the form the README shows and reports any other YAML form, such as
+  quoted keys or `with: { ... }`.
 - **`test-linux-arm64: true`** in `package-ci.yml` adds `Test (Linux ARM64)`, for a package whose results can differ on an
   ARM processor. It runs the suites without coverage.
 
@@ -32,7 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Test (macOS ARM64)`, `Test (Linux ARM64)` and `TUnit contract (Linux x64)`. A ruleset that requires the old names must
   require the new ones. The test jobs of this repository are renamed in the same way.
 - **`expected-package-files`** looks in every packed package, where it looked in the adapter package only. A package whose
-  analyzers are in its core package can now have them checked too.
+  analyzers are in its core package can now have them checked too. A file such as `build/<package>.targets` must be in the
+  package of that name, as NuGet imports it from no other (`scripts/package_files.py`).
 - **The version gate of a release** reads `<Version>` as a property only: one inside a `PackageReference` no longer counts,
   and a project file with the XML namespace of MSBuild is read too.
 - **`scripts/nuget_validation.py`** replaces `nuget_validation_report.py`: it runs the tool itself instead of reading
