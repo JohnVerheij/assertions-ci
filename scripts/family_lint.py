@@ -40,13 +40,16 @@ ORDER = ["Added", "Changed", "Deprecated", "Removed", "Fixed", "Security"]
 VERSION = r"\d+\.\d+\.\d+(?:-preview\.[1-9]\d*)?"
 VER_RE = re.compile(rf"^## \[({VERSION})\] - \d{{4}}-\d{{2}}-\d{{2}}: \S.*$")
 PACKAGE_CI_RE = re.compile(r" *uses: +JohnVerheij/assertions-ci/\.github/workflows/package-ci\.yml@")
-# A call of package-ci.yml in any form, also one the lint cannot read: the value of a key uses, on its line or below it, in
-# quotes or not, or a value that has an anchor, which a key uses can name.
-ANY_CALL_RE = re.compile(r"""(?:(?:^|[{,]) *(?:- +)*["']?uses["']? *:|&\S+)\s+(?:[|>][-+\d]*\s+|[&!]\S+\s+)*["']?[^\s"']*/package-ci\.yml@""",
-                         re.MULTILINE)
-COMMENT_RE = re.compile(r"(?:^|\s)#.*")
-# The start of a block value of another key: the lines below it are text.
-TEXT_RE = re.compile(r"(?!.*uses).*[:-] +[|>][-+\d]* *$")
+PACKAGE_CI = "/package-ci.yml@"
+# A line up to its comment: a # at the start or after a space, outside quotes.
+CODE_RE = re.compile(r"""(?:(?<![^\s{\[,:])(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*')|[^#]|(?<=\S)#)*""")
+# A line with the value of a list item, of a key other than uses, or of both.
+VALUE_RE = re.compile(r""" *(?P<items>(?:- +)*)(?P<key>(?!["']?uses["']? *:)(?P<quote>["']?)[\w.-]+(?P=quote) *: +)?(?P<value>\S.*)""")
+BLOCK_RE = re.compile(r"[|>][-+\d]*")
+QUOTED_RE = re.compile(r""""(?:[^"\\]|\\.)*"|'(?:[^']|'')*'""")
+# What a value of several keys, { uses: ... }, or one that is used elsewhere needs: the word uses, also with an escaped letter,
+# an anchor, or an alias as a key.
+HIDDEN_CALL_RE = re.compile(r"\buses\b|\\[uUx]|(?<![^\s{\[,])&\w|\*\w+ +:")
 JOB_RE = re.compile(r" *[\w-]+:(?: +#.*)?$")
 # A line of a job at the depth of its keys: a key, or an item of a list.
 JOB_KEY_RE = re.compile(r" *(?:(?P<name>[a-z-]+):(?: |$)|- )")
@@ -57,7 +60,8 @@ INPUT_RE = re.compile(r""" *(?P<name>[a-z0-9-]+): +(?:(?P<block>[|][+-]?)|(?P<qu
 # What a boolean input can be written as.
 BOOLEANS = ("true", "True", "TRUE", "false", "False", "FALSE")
 UNREADABLE_CALL = ("the inputs of package-ci.yml cannot be read; call it once, write the keys of its job and of with: without "
-                   "quotes and each on a line of its own, a value of more lines as a | block, and no quote or # in another value")
+                   "quotes and each on a line of its own, a value of more lines as a | block, and no quote or # in another "
+                   "value; name it elsewhere only in a comment, a | block or a value on one line")
 VER_LOOSE = re.compile(rf"^## \[({VERSION})\]")
 FOOT_RE = re.compile(rf"^\[({VERSION})\]:(\s*)(\S.*?)\s*$")
 UNREL_FOOT_RE = re.compile(r"^\[[Uu]nreleased\]:(\s*)(\S.*?)\s*$")
@@ -440,18 +444,21 @@ def _package_ci_inputs(path: str) -> 'dict[str, str] | None':
 
 
 def _calls(lines: list[str]) -> list[int]:
-    """The numbers of the lines with a call of package-ci.yml, in any form. A comment or another text that names the
-    workflow, such as a line of a script, is no call."""
-    code = []
-    outer = None
-    for line in lines:
-        if outer is None or _depth(line) <= outer:
-            code.append(COMMENT_RE.sub("", line))
-            outer = _depth(line) if TEXT_RE.match(code[-1]) else None
-        else:
-            code.append("")
-    text = "\n".join(code)
-    return [text.count("\n", 0, call.end()) for call in ANY_CALL_RE.finditer(text)]
+    """The numbers of the lines with a call of package-ci.yml, one for each call. A line that names the workflow counts,
+    unless it is clearly no call: a comment, a line of a block such as a script, or the value of another key. So a call in a
+    form that is not known here is not missed."""
+    calls = []
+    block = None
+    for number, line in enumerate(lines):
+        if block is not None and _depth(line) > block:
+            continue
+        code = CODE_RE.match(line)[0].rstrip()
+        value = VALUE_RE.fullmatch(code)
+        other = value and (value["key"] or value["items"])
+        block = _depth(line) if other and BLOCK_RE.fullmatch(value["value"]) else None
+        if not other or (HIDDEN_CALL_RE.search(code) and not QUOTED_RE.fullmatch(value["value"])):
+            calls += [number] * code.count(PACKAGE_CI)
+    return calls
 
 
 def _read_inputs(lines: list[str]) -> dict[str, str]:

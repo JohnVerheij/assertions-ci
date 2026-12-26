@@ -74,10 +74,12 @@ def _matches(ref: str, patterns: list[str]) -> bool:
 
 
 def keeping_rulesets(repo: str, ref: str, fetch: Fetch) -> list[str]:
-    """The names of the active rulesets that together stop a change and the removal of a tag."""
+    """The names of the active rulesets that together stop a change and the removal of a tag; those after them are not read."""
     names = []
     missing = dict(KEEPING_RULES)
     for listed in fetch(f"/repos/{repo}/rulesets?targets=tag&per_page=100"):
+        if not missing:
+            break
         if listed["target"] != "tag" or listed["enforcement"] != "active":
             continue
         ruleset = fetch(f"/repos/{repo}/rulesets/{listed['id']}")

@@ -469,8 +469,13 @@ class WorkflowInputTests(_Base):
             "# uses: a/package-ci.yml@v1\n",
             "    uses: JohnVerheij/assertions-ci/.github/workflows/package-lint.yml@{sha} # as /package-ci.yml@{sha}\n",
             "    name: As a/package-ci.yml@v1\n",
+            "    name: Reuses a/package-ci.yml@v1\n",
+            "    name: It's here   # uses: a/package-ci.yml@v1, isn't it\n",
             "    env:\n      CALL: a/package-ci.yml@v1\n      OTHER: 'a/package-ci.yml@v1'\n",
-            "    steps:\n      - run: echo a/package-ci.yml@v1\n      - run: grep 'uses: a/package-ci.yml@' ci.yml\n",
+            "    env: { CALL: a/package-ci.yml@v1 }\n",
+            "    steps:\n      - run: echo a/package-ci.yml@v1 && ls *.yml\n      - run: \"grep 'uses: a/package-ci.yml@' ci.yml\"\n",
+            "    steps:\n      - run: 'echo it''s uses: a/package-ci.yml@v1 # x'\n",
+            "    strategy:\n      matrix:\n        file:\n        - a/package-ci.yml@v1\n        - |\n          uses: a/package-ci.yml@v1\n        - 'b'\n",
             "    steps:\n      - run: |   # a script\n          cat <<'END'\n          uses: a/package-ci.yml@v1\n          END\n      - name: Last\n",
             "    steps:\n      - name: Script\n        run: >-\n          echo\n            uses: a/package-ci.yml@v1\n        shell: bash\n",
         ):
@@ -478,6 +483,12 @@ class WorkflowInputTests(_Base):
                 other = "  other:\n" + text
                 self.assertEqual(self.workflows(ci=CI + other, release=RELEASE.replace("jobs:\n", "jobs:\n" + other)), [])
                 self.assertEqual(self.workflows(ci="jobs:\n" + other, release=RELEASE), [])
+
+    def test_a_text_that_could_be_a_call_flagged(self):
+        for text in ("echo {\"uses\":\"a/package-ci.yml@v1\"}", "the first line\n      a/package-ci.yml@v1"):
+            with self.subTest(text=text):
+                self.assertEqual(self.workflows(release=RELEASE.replace("jobs:\n", f"jobs:\n  other:\n    name: {text}\n")),
+                                 [f".github/workflows/release.yml: {fl.UNREADABLE_CALL}"])
 
     def test_an_expression_flagged_also_when_both_have_it(self):
         value = "${{ github.event_name == github.ref_name }}"
@@ -513,14 +524,27 @@ class WorkflowInputTests(_Base):
             RELEASE.replace("    uses:", '    "uses":'),
             RELEASE.replace("uses: JohnVerheij/", "uses: JohnVerheij#/"),
             RELEASE.replace("uses: JohnVerheij/", "uses : JohnVerheij/"),
+            RELEASE.replace("uses: JohnVerheij/", "? uses\n    : JohnVerheij/"),
+            RELEASE.replace("uses: JohnVerheij/", "!!str uses: JohnVerheij/"),
+            RELEASE.replace("uses: JohnVerheij/", "&key uses: JohnVerheij/"),
+            RELEASE.replace("uses: JohnVerheij/", '"\\u0075ses": JohnVerheij/'),
             RELEASE.replace("uses: JohnVerheij/", "uses: &call JohnVerheij/"),
             RELEASE.replace("uses: JohnVerheij/", "uses:   # the call\n      JohnVerheij/"),
             RELEASE.replace("uses: JohnVerheij/", "uses: >-\n      JohnVerheij/"),
             RELEASE.replace("uses: JohnVerheij/", "uses: |\n      JohnVerheij/"),
+            RELEASE.replace("uses: JohnVerheij/", "uses:\n      >-\n        JohnVerheij/"),
+            RELEASE.replace("    uses:", '    if: |\n      true\n    "uses":'),
             RELEASE.replace("jobs:\n", "env:\n  CALL: &call JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@{sha}\njobs:\n")
             .replace("uses: JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@{sha}", "uses: *call"),
             "jobs:\n  build: { uses: JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@{sha}, with: { release: true } }\n",
             "jobs:\n  build: { with: { release: true }, 'uses': \"JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@{sha}\" }\n",
+            'jobs:\n  build: {"uses":"JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@{sha}"}\n',
+            'jobs:\n  build: {"name":"Build","uses":"JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@{sha}"}\n',
+            'jobs:\n  build: { name: "A #1", \'uses\':"JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@{sha}" }\n',
+            'jobs:\n  build: {\n    name: Build, "uses":"JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@{sha}" }\n',
+            'jobs:\n  build: { name: Build, "\\x75ses": "JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@{sha}" }\n',
+            "env: { &key uses : x }\njobs:\n  build: { name: Build, *key : JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@{sha} }\n",
+            "env: { CALL: &call JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@{sha} }\njobs:\n  build:\n    uses: *call\n",
             RELEASE[:start] + "    with: { package: GrpcAssertions, release: true }\n" + RELEASE[end:],
             RELEASE[:start] + "    with: *inputs\n" + RELEASE[end:],
             RELEASE.replace("    with:", '    "with":'),

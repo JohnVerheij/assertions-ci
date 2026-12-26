@@ -159,6 +159,11 @@ class RulesetTests(unittest.TestCase):
     def test_a_ruleset_that_adds_nothing_is_not_named(self):
         self.assertEqual(self.rulesets({"rules": ["required_signatures"]}, {}, {}), ["Rules 2"])
 
+    def test_a_ruleset_after_those_that_are_enough_is_not_read(self):
+        answers = rulesets({"rules": ["update"]}, {"rules": ["deletion"]}, {})
+        del answers[f"/repos/{REPO}/rulesets/3"]
+        self.assertEqual(verify.keeping_rulesets(REPO, "refs/tags/v0.13.0", fetcher(answers)), ["Rules 1", "Rules 2"])
+
     def test_patterns_that_name_the_tag(self):
         for include in (["~ALL"], ["refs/tags/*"], ["refs/tags/v0.13.0"], ["refs/tags/x*", "refs/tags/v*.*.*"]):
             with self.subTest(include=include):
