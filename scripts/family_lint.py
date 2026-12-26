@@ -38,8 +38,10 @@ ORDER = ["Added", "Changed", "Deprecated", "Removed", "Fixed", "Security"]
 # A release, or a preview of one: 0.12.0, or 0.12.0-preview.1 for the versions consumers try before it.
 VERSION = r"\d+\.\d+\.\d+(?:-preview\.[1-9]\d*)?"
 VER_RE = re.compile(rf"^## \[({VERSION})\] - \d{{4}}-\d{{2}}-\d{{2}}: \S.*$")
-PACKAGE_CI_RE = re.compile(r" *uses: JohnVerheij/assertions-ci/\.github/workflows/package-ci\.yml@")
+PACKAGE_CI_RE = re.compile(r" *uses: +JohnVerheij/assertions-ci/\.github/workflows/package-ci\.yml@")
 COMMENT_RE = re.compile(r"(?:^|\s)#.*")
+UNREADABLE_CALL = ("the inputs of package-ci.yml cannot be read; write uses: without quotes, and below with: each input on a "
+                   "line of its own, without a # in its value")
 VER_LOOSE = re.compile(rf"^## \[({VERSION})\]")
 FOOT_RE = re.compile(rf"^\[({VERSION})\]:(\s*)(\S.*?)\s*$")
 UNREL_FOOT_RE = re.compile(r"^\[[Uu]nreleased\]:(\s*)(\S.*?)\s*$")
@@ -208,7 +210,7 @@ FLOOR_RE = re.compile(r"TUnit (\d+\.\d+\.\d+) or later")
 # A README line that states requirements: the bold label anywhere, the plain label at the start of a line (after a
 # list or quote marker), or the TUnit minimum of the adapter.
 REQUIREMENTS_RE = re.compile(r"\*\*Requirements:\*\*|^\s*(?:[-*+>]\s+)*Requirements:")
-VERSION_RE = re.compile(r"<Version>(\d+)\.(\d+)\.\d+([^<]*)</Version>")
+VERSION_RE = re.compile(r"(\d+)\.(\d+)\.\d+(.*)")
 VERSION_LINE_RE = re.compile(r"`(\d+\.\d+)\.x`")
 # An unconditional <TargetFrameworks> or <TargetFramework> element (a conditional one has an attribute, so no match;
 # commented-out elements are removed first).
@@ -365,7 +367,13 @@ def _declared_versions(path: str) -> list[str]:
 def lint_workflows(root: str) -> list[str]:
     """A release runs the gates and the systems of CI, so ci.yml and release.yml give package-ci.yml the same inputs. The
     input release is the only difference."""
-    ci, release = (_package_ci_inputs(os.path.join(root, ".github", "workflows", name)) for name in ("ci.yml", "release.yml"))
+    calls = []
+    for name in ("ci.yml", "release.yml"):
+        try:
+            calls.append(_package_ci_inputs(os.path.join(root, ".github", "workflows", name)))
+        except ValueError as error:
+            return [f".github/workflows/{name}: {error}"]
+    ci, release = calls
     if ci is None or release is None:
         return []
     return [f".github/workflows/release.yml: input {name} of package-ci.yml is {release.get(name, 'not set')}, "
@@ -375,22 +383,29 @@ def lint_workflows(root: str) -> list[str]:
 
 def _package_ci_inputs(path: str) -> 'dict[str, str] | None':
     """The inputs of the job of a workflow that calls package-ci.yml, without comments and quotes; None without such a job.
-    A value of more than one line is one text with spaces."""
+    A value of more than one line is one text with spaces. This reads the way the family writes its workflows, not all of
+    YAML: a ValueError says that a call is written in another way, as the inputs could then differ unseen."""
     lines = [COMMENT_RE.sub("", line).rstrip() for line in _read(path).splitlines()] if os.path.isfile(path) else []
     lines = [line for line in lines if line]
     call = next((number for number, line in enumerate(lines) if PACKAGE_CI_RE.match(line)), None)
     if call is None:
+        if any("/package-ci.yml@" in line for line in lines):
+            raise ValueError(UNREADABLE_CALL)
         return None
     depth = _depth(lines[call])
     first = next(number for number in range(call, -1, -1) if number == 0 or _depth(lines[number - 1]) < depth)
     job = list(itertools.takewhile(lambda line: _depth(line) >= depth, lines[first:]))
-    given = itertools.dropwhile(lambda line: line != " " * depth + "with:", job)
+    given = list(itertools.dropwhile(lambda line: not line.startswith(" " * depth + "with:"), job))
+    if given and given[0].strip() != "with:":
+        raise ValueError(UNREADABLE_CALL)
     given = list(itertools.takewhile(lambda line: _depth(line) > depth, itertools.islice(given, 1, None)))
     inputs: dict[str, str] = {}
     name = ""
     for line in given:
         if _depth(line) == _depth(given[0]):
             name, _, value = (part.strip() for part in line.partition(":"))
+            if value[:1] in ("'", '"') and (len(value) == 1 or value[-1] != value[0]):
+                raise ValueError(UNREADABLE_CALL)
             inputs[name] = value.strip("'\"")
         else:
             inputs[name] += " " + line.strip()
@@ -410,12 +425,12 @@ def _latest_release_line(root: str) -> 'str | None':
 
 def _security_issues(root: str, package: str) -> list[str]:
     csproj = os.path.join(root, "src", f"{package}.TUnit", f"{package}.TUnit.csproj")
-    version = VERSION_RE.search(_read(csproj)) if os.path.isfile(csproj) else None
+    version = VERSION_RE.match(next(iter(_declared_versions(csproj)), "")) if os.path.isfile(csproj) else None
     security = os.path.join(root, "SECURITY.md")
     if not version or not os.path.isfile(security):
         return []
     current, what = f"{version.group(1)}.{version.group(2)}", "the package version"
-    release = _latest_release_line(root) if version.group(3).strip().startswith("-") else None
+    release = _latest_release_line(root) if version.group(3).startswith("-") else None
     if release:
         # A preview gets no support of its own: the table keeps naming the latest release, when there is one.
         current, what = release, "the latest release in CHANGELOG.md"

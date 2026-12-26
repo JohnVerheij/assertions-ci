@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import io
 import os
 import runpy
@@ -141,6 +142,12 @@ class MainTests(unittest.TestCase):
             self.assertEqual(verify.main(fetcher(api())), 1)
         self.assertIn("GITHUB_REPOSITORY", stdout.getvalue())
 
+    def test_an_answer_that_breaks_off_returns_1_with_an_error_annotation(self):
+        stdout = io.StringIO()
+        with mock.patch.dict(os.environ, self.ENV, clear=True), redirect_stdout(stdout):
+            code = verify.main(mock.Mock(side_effect=http.client.IncompleteRead(b"{")))
+        self.assertEqual(code, 1)
+        self.assertTrue(stdout.getvalue().startswith("::error::IncompleteRead"))
 
     def test_without_a_fetcher_the_api_is_used_with_the_configured_url_and_token(self):
         response = mock.MagicMock()

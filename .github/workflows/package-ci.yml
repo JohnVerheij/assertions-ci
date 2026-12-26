@@ -724,7 +724,7 @@ jobs:
         run: dotnet build --configuration Release --no-restore
 
       - name: Test core suite
-        # With coverage outside a release (not on ARM), with the settings and the output of the Linux job.
+        # With coverage outside a release (not on Linux ARM64), with the settings and the output of the Linux job.
         if: inputs.has-core
         env:
           FRAMEWORKS: ${{ steps.frameworks.outputs.core }}

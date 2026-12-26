@@ -402,6 +402,17 @@ class WorkflowInputTests(_Base):
         self.assertEqual(self.workflows(ci=call, release=call), [])
         self.assertEqual(self.workflows(ci=call.replace("jobs:\n  build:\n    uses", "uses"), release=call), [])
 
+    def test_a_call_in_another_form_flagged(self):
+        flow = RELEASE[:RELEASE.index("    with:")] + "    with: { package: GrpcAssertions, release: true }\n" + RELEASE[RELEASE.index("    uses:"):]
+        quoted = RELEASE.replace("uses: JohnVerheij", 'uses: "JohnVerheij').replace("@{sha}", '@{sha}"')
+        for release in (flow, quoted, RELEASE.replace("'enforce'", "'enforce #1'"), RELEASE.replace("'enforce'", '"')):
+            with self.subTest(release=release):
+                self.assertEqual(self.workflows(release=release), [f".github/workflows/release.yml: {fl.UNREADABLE_CALL}"])
+        self.assertEqual(self.workflows(ci=quoted), [f".github/workflows/ci.yml: {fl.UNREADABLE_CALL}"])
+
+    def test_more_spaces_after_uses_are_fine(self):
+        self.assertEqual(self.workflows(release=RELEASE.replace("uses: ", "uses:   ")), [])
+
     def test_a_repository_without_one_of_the_calls_is_fine(self):
         self.assertEqual(self.workflows(ci=None, release=None), [])
         self.assertEqual(self.workflows(ci=CI, release=None), [])
@@ -579,6 +590,13 @@ class ReadmeFactsTests(_Base):
     def test_security_old_first_row_flagged(self):
         issues = self.repo(security=SECURITY.replace("`0.4.x`", "`0.3.x`", 1))
         self.assertEqual(issues, ["SECURITY.md: first supported version line is 0.3.x, the package version is 0.4.x"])
+
+    def test_security_reads_the_version_as_the_version_gate_does(self):
+        project = ('<Project><!-- <Version>1.0.0</Version> --><ItemGroup><PackageReference Include="A"><Version>2.0.0</Version>'
+                   '</PackageReference></ItemGroup><PropertyGroup Condition=""><Version> 0.{}.0 </Version></PropertyGroup></Project>')
+        self.assertEqual(self.repo(csproj=project.format(4)), [])
+        self.assertEqual(self.repo(csproj=project.format(5)),
+                         ["SECURITY.md: first supported version line is 0.4.x, the package version is 0.5.x"])
 
     def test_security_of_a_preview_names_the_latest_release(self):
         preview = "<Project><PropertyGroup><Version>0.5.0-preview.1</Version></PropertyGroup></Project>"

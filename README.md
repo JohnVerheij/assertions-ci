@@ -146,7 +146,7 @@ GitHub has more runners (macOS on Intel, Windows on ARM). One that a package nee
 Each test project's frameworks come from the project itself (`TargetFrameworks`, or `TargetFramework`), read with
 `dotnet msbuild -getProperty` (`scripts/target_frameworks.sh`). The core, adapter and snapshot suites, the smoke test
 and the Native AOT gate run once per framework, and the coverage reports of all runs are merged before the thresholds
-apply. The three suites run once per framework on Windows and macOS too (see [Jobs](#jobs)). The SDK comes from
+apply. On Windows, and on the other systems of the package, the three suites run once per framework too (see [Jobs](#jobs)). The SDK comes from
 `global.json`, so it must support the newest framework the projects target (the .NET 11 SDK for `net11.0`; the .NET
 10 SDK fails with `NETSDK1045`). For every other .NET version the projects target, the workflow installs that
 version's SDK for its runtime, and `global.json` keeps selecting the pinned one. So once `global.json` selects the
@@ -668,9 +668,10 @@ gh attestation verify LogAssertions.TUnit.0.13.0.nupkg --bundle LogAssertions.0.
 ### Preview versions
 
 A package can publish a preview of its next version, so consumers try a feature before it is final:
-`0.12.0-preview.1`, then `-preview.2` and so on. It is released like any other version: both `<Version>` elements, a
-CHANGELOG section with a footer link, and a signed tag `v0.12.0-preview.1`. On GitHub it becomes a prerelease, and
-nuget.org offers it only to a project that names the version or asks for prereleases.
+`0.12.0-preview.1`, then `-preview.2` and so on. It is released like any other version: the `<Version>` of every project
+under `src/`, a CHANGELOG section with a footer link, the `[unreleased]` link that compares from it, and a signed tag
+`v0.12.0-preview.1`. On GitHub it becomes a prerelease, and nuget.org offers it only to a project that names the version or
+asks for prereleases.
 
 - The family lint accepts only the suffix `-preview.N`, counted from 1.
 - The package's assertions-ci pins are at 1.12.0 or later, and stay there: an older family lint rejects the CHANGELOG
