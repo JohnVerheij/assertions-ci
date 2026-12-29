@@ -388,7 +388,7 @@ jobs:
         # reports is addresses that gave no answer for a moment, such as a source file on GitHub (HTTP 503).
         env:
           # renovate: datasource=nuget depName=Meziantou.Framework.NuGetPackageValidation.Tool
-          NUGET_VALIDATION_VERSION: 2.0.30
+          NUGET_VALIDATION_VERSION: 2.0.31
           VERSION: ${{ steps.adapter.outputs.version }}
         run: |
           dotnet tool install Meziantou.Framework.NuGetPackageValidation.Tool \
