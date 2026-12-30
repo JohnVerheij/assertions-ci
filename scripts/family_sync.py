@@ -4,11 +4,14 @@ Usage: family_sync.py [--write] [<repo root>]  (default: the current directory)
 
 The templates live in templates/package/ of assertions-ci, with the repository's path; a template may end in
 .template, which the written file drops (the workflow callers do, so no tool in assertions-ci reads them as workflows,
-and so does docs/docfx.json, whose {{core}} line is not valid JSON). Placeholders:
-- {{Package}}: the package name without .TUnit (from src/<Package>.TUnit/), also in a template's path
-  (tests/{{Package}}.TUnit.SmokeTest/NuGet.config); {{domain}}: its documentation domain;
+and so does docs/docfx.json, whose {{packages}} line is not valid JSON). Placeholders:
+- {{Package}}: the package name without .TUnit (from src/<Package>.TUnit/, or from src/<Package>/ without a TUnit adapter);
+  {{domain}}: its documentation domain; {{repository}}: the name of the repository;
 - {{assertions-ci}}: the assertions-ci pin of the repository's own ci.yml, so every caller uses the same commit;
-- a line starting with {{core}} is kept only when the repository has a core package (src/<Package>/).
+- a line starting with {{packages}} is written once for each package the repository ships, the core first, with {{package}} its
+  name and {{comma}} a comma, except in the last one;
+- {{Smoke}} in the path of a template: it is written for each smoke test project (tests/{{Smoke}}/NuGet.config), and {{Smoke}}
+  in its text is the name of that project.
 Pinned versions of other actions (`uses: owner/action@<sha> # vX`) are not compared: Renovate updates them per
 repository. The assertions-ci pins are compared: every caller must use the pin of ci.yml.
 
@@ -26,6 +29,11 @@ import sys
 
 TEMPLATES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "templates", "package")
 TEMPLATE_SUFFIX = ".template"
+TUNIT_SUFFIX = ".TUnit"
+SMOKE_SUFFIX = ".SmokeTest"
+PACKAGES_LINE = "{{packages}}"
+PACKAGE_RE = re.compile(r"[A-Z][A-Za-z0-9]*Assertions")
+NOT_PACKABLE_RE = re.compile(r"<IsPackable>\s*false\s*</IsPackable>", re.IGNORECASE)
 
 # Files that moved into assertions-ci (scripts/, codeql/); a repository that still has them is out of date.
 OBSOLETE = (
@@ -51,7 +59,7 @@ def _read(path: str) -> str:
 
 def template_files() -> list[str]:
     """Every template, as the repository-relative path it is written to (forward slashes, no .template suffix), with
-    {{Package}} in the path still a placeholder (render_path fills it in)."""
+    {{Smoke}} in the path still a placeholder (render_path fills it in)."""
     root = os.path.normpath(TEMPLATES)
     files = []
     for directory, _, names in os.walk(root):
@@ -67,9 +75,9 @@ def template_path(rel: str) -> str:
     return path if os.path.isfile(path) else path + TEMPLATE_SUFFIX
 
 
-def render_path(rel: str, package: str) -> str:
-    """The repository-relative path of a template for one repository: {{Package}} becomes the package name."""
-    return rel.replace("{{Package}}", package)
+def render_path(rel: str, smoke_test: str) -> str:
+    """The repository-relative path of a template for one smoke test project: {{Smoke}} becomes its name."""
+    return rel.replace("{{Smoke}}", smoke_test)
 
 
 def read_template(rel: str) -> str:
@@ -78,13 +86,32 @@ def read_template(rel: str) -> str:
 
 
 def package_name(root: str) -> 'str | None':
-    """The package name (without .TUnit) of the repository's adapter project, from src/<Package>.TUnit/."""
-    found = sorted(glob.glob(os.path.join(root, "src", "*.TUnit", "*.TUnit.csproj")))
-    return os.path.basename(found[0])[: -len(".TUnit.csproj")] if found else None
+    """The package name (without .TUnit) of the repository's adapter project, from src/<Package>.TUnit/; without a TUnit
+    adapter the name of its core package, from src/<Package>/."""
+    names = _projects(root, "src")
+    adapters = [name[: -len(TUNIT_SUFFIX)] for name in names if name.endswith(TUNIT_SUFFIX)]
+    cores = [name for name in names if PACKAGE_RE.fullmatch(name)]
+    return next(iter(adapters + cores), None)
 
 
-def has_core(root: str, package: str) -> bool:
-    return os.path.isfile(os.path.join(root, "src", package, f"{package}.csproj"))
+def packages(root: str, package: str) -> list[str]:
+    """The packages the repository ships, the core first: the projects in src named after the package that do not turn packing
+    off, as an analyzer does that ships inside another package."""
+    return [name for name in _projects(root, "src") if name == package or name.startswith(package + ".")
+            if not NOT_PACKABLE_RE.search(_read(os.path.join(root, "src", name, f"{name}.csproj")))]
+
+
+def smoke_tests(root: str, package: str) -> list[str]:
+    """The names of the smoke test projects: those in tests, and one for each adapter, which needs one."""
+    found = {name for name in _projects(root, "tests") if name.startswith(package + ".") and name.endswith(SMOKE_SUFFIX)}
+    return sorted(found | {name + SMOKE_SUFFIX for name in packages(root, package) if name != package})
+
+
+def _projects(root: str, folder: str) -> list[str]:
+    """The projects of a folder that are named after their own folder, in order."""
+    paths = glob.glob(os.path.join(root, folder, "*", "*.csproj"))
+    names = [os.path.basename(path)[: -len(".csproj")] for path in paths]
+    return sorted(name for path, name in zip(paths, names) if os.path.basename(os.path.dirname(path)) == name)
 
 
 def assertions_ci_pin(root: str) -> 'str | None':
@@ -96,16 +123,23 @@ def assertions_ci_pin(root: str) -> 'str | None':
     return match.group(1) if match else None
 
 
-def render(text: str, package: str, core: bool, pin: 'str | None') -> str:
-    """The template text for one repository. Raises ValueError when it needs an assertions-ci pin and there is none."""
+def render(text: str, package: str, shipped: list[str], pin: 'str | None', smoke_test: str = "") -> str:
+    """The template text for one repository and the packages it ships. Raises ValueError when it needs an assertions-ci pin and
+    there is none."""
     lines = []
     for line in text.split("\n"):
-        if line.startswith("{{core}}"):
-            if not core:
-                continue
-            line = line[len("{{core}}"):]
-        lines.append(line)
-    text = "\n".join(lines).replace("{{Package}}", package).replace("{{domain}}", package.lower() + ".dev")
+        if line.startswith(PACKAGES_LINE):
+            line = line[len(PACKAGES_LINE):]
+            lines += [line.replace("{{package}}", name).replace("{{comma}}", "" if name == shipped[-1] else ",")
+                      for name in shipped]
+        else:
+            lines.append(line)
+    adapter = package + TUNIT_SUFFIX
+    values = {"{{Package}}": package, "{{domain}}": package.lower() + ".dev", "{{Smoke}}": smoke_test,
+              "{{repository}}": adapter if adapter in shipped else package}
+    text = "\n".join(lines)
+    for placeholder, value in values.items():
+        text = text.replace(placeholder, value)
     if "{{assertions-ci}}" in text:
         if pin is None:
             raise ValueError("no assertions-ci pin in .github/workflows/ci.yml")
@@ -144,13 +178,15 @@ def _tool_issues(root: str) -> list[str]:
 def _expected(root: str, package: str) -> 'tuple[dict[str, str], list[str]]':
     """The rendered template of every file by its path in the repository, and the issues of templates that could not
     be rendered."""
-    core, pin = has_core(root, package), assertions_ci_pin(root)
+    shipped, pin = packages(root, package), assertions_ci_pin(root)
     expected, issues = {}, []
     for rel in template_files():
-        try:
-            expected[render_path(rel, package)] = render(read_template(rel), package, core, pin)
-        except ValueError as error:
-            issues.append(f"{render_path(rel, package)}: cannot render the family template: {error}")
+        for smoke_test in smoke_tests(root, package) if "{{Smoke}}" in rel else [""]:
+            path = render_path(rel, smoke_test)
+            try:
+                expected[path] = render(read_template(rel), package, shipped, pin, smoke_test)
+            except ValueError as error:
+                issues.append(f"{path}: cannot render the family template: {error}")
     return expected, issues
 
 
@@ -202,7 +238,7 @@ def main(argv: list[str]) -> int:
     root = paths[0] if paths else "."
     package = package_name(root)
     if not package:
-        print(f"::error::{root} has no src/<Package>.TUnit/<Package>.TUnit.csproj")
+        print(f"::error::{root} has no src/<Package>.TUnit/<Package>.TUnit.csproj and no src/<Package>/<Package>.csproj")
         return 1
     if write_mode:
         try:

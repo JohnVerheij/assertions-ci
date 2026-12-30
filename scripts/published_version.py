@@ -9,8 +9,7 @@ A package that nuget.org is still checking, for some minutes after its push, rea
 only a package that this check saw, and one that nuget.org then turns out to have fails the release.
 
 Environment:
-  PACKAGE         package name without the .TUnit suffix, for example LogAssertions
-  HAS_CORE        'true' when the repository ships the framework-agnostic core package, otherwise 'false'
+  PACKAGES        the names of the packages with spaces between them, for example LogAssertions LogAssertions.TUnit
   VERSION         the version of the packages
   COMMIT          the commit the tag points to, as verify_tag.py gives it: GITHUB_SHA can be that of the tag itself
   FLAT_CONTAINER  optional, the flat container base URL (default https://api.nuget.org/v3-flatcontainer/)
@@ -30,7 +29,7 @@ import xml.etree.ElementTree as ET
 from typing import Callable
 
 import http_retry
-from release_version import parse_flag
+from release_version import package_names
 
 DEFAULT_FLAT_CONTAINER = "https://api.nuget.org/v3-flatcontainer/"
 COMMIT_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
@@ -81,12 +80,12 @@ def check(package_ids: list[str], version: str, commit: str, fetch: Fetch, flat_
 
 def main(fetch: Fetch = http_fetch) -> int:
     try:
-        package, version, commit = (os.environ[name] for name in ("PACKAGE", "VERSION", "COMMIT"))
+        packages = package_names(os.environ["PACKAGES"])
+        version, commit = os.environ["VERSION"], os.environ["COMMIT"]
         if not COMMIT_RE.fullmatch(commit):
             raise ValueError(f"COMMIT must be the full hash of a commit, got '{commit}'")
-        core = [package] if parse_flag("HAS_CORE", os.environ.get("HAS_CORE", "true")) else []
         flat_container = os.environ.get("FLAT_CONTAINER", "").strip() or DEFAULT_FLAT_CONTAINER
-        present, problems = check([*core, f"{package}.TUnit"], version, commit, fetch, flat_container)
+        present, problems = check(packages, version, commit, fetch, flat_container)
     except (KeyError, OSError, ValueError, ET.ParseError, http.client.HTTPException) as error:
         present, problems = [], [f"Could not compare the packages with nuget.org: {' '.join(str(error).split())}"]
     for problem in problems:

@@ -4,7 +4,7 @@ Shared GitHub Actions building blocks for the [DotNetAssertions](https://dotneta
 so a CI or release fix lands once instead of once per package repository: a reusable CI workflow that is also the
 build stage of a release, and a composite action for the publish stage.
 
-> **Scope:** internal tooling for the `*Assertions.TUnit` repositories. It is public so those public repositories
+> **Scope:** internal tooling for the `*Assertions` repositories. It is public so those public repositories
 > can call it. It is not a general-purpose product and makes no stability promise outside the family.
 
 ## Contents
@@ -22,6 +22,7 @@ build stage of a release, and a composite action for the publish stage.
 | `typos/family.toml` | The family dictionary for typos: excluded generated files and the words that are correct in the family |
 | `scripts/family_lint.py`, `scripts/family_sync.py`, `scripts/docs_linkcheck.py`, `scripts/render_templates.py` | The family lint, the template check and sync, the docs link check, and the template rendering for the workflow linters, with unit tests |
 | `scripts/xmldoc_check.py`, `scripts/nuget_validation.py`, `scripts/package_files.py`, `scripts/coverage_table.py`, `scripts/readme_samples.py` | The package checks of `package-ci.yml` (see [Package checks](#package-checks)), with unit tests |
+| `scripts/package_layout.sh`, `scripts/target_frameworks.sh`, `scripts/run_suites.sh` | The names of the packages and test projects of a repository, their target frameworks, and the runs of the test projects, for `package-ci.yml` on every system (the first one also for `package-publish`), with unit tests |
 | `scripts/http_retry.py` | Reads a URL and tries again when the server is busy or the connection breaks, for `dependency_minimums.py`, `verify_tag.py` and `published_version.py`; `nuget_validation.py` uses its list of HTTP statuses that can be over in a moment; with unit tests |
 | `scripts/markdown_fences.py` | Finds the fenced code blocks of a Markdown file as CommonMark does, and what each line is (code, HTML or paragraph text), for `readme_samples.py`, `docs_linkcheck.py` and `dependency_minimums.py`, with unit tests |
 | `.github/workflows/dependency-graph.yml` | Reusable workflow that submits the resolved NuGet dependencies (exact versions, transitive included) to GitHub's dependency graph |
@@ -75,7 +76,9 @@ jobs:
 | Input | Default | Meaning |
 | --- | --- | --- |
 | `package` | (required) | Package name without the `.TUnit` suffix, for example `LogAssertions` |
-| `has-core` | `true` | `false` when the repository ships only the adapter package (no framework-agnostic core) |
+| `has-core` | `true` | `false` when the repository ships no framework-agnostic core, only the package of an adapter |
+| `adapters` | `TUnit` | The test frameworks with a package of their own, with spaces between them, for example `MSTest NUnit` (see [More test frameworks](#more-test-frameworks)) |
+| `test-frameworks` | empty | Other test frameworks in which the core package is tested; needs `has-core` (see [More test frameworks](#more-test-frameworks)) |
 | `line-threshold` | `0.90` | Minimum merged line coverage |
 | `branch-threshold` | `0.90` | Minimum merged branch coverage |
 | `expected-package-files` | empty | Newline-separated paths that must be in one of the packed packages, for example `build/SnapshotAssertions.TUnit.targets`, or an analyzer such as `analyzers/dotnet/cs/TracingAssertions.Analyzers.dll` (see [Package checks](#package-checks)) |
@@ -91,7 +94,9 @@ quotes, each input on a line of its own (a value of more lines as a `|` block), 
 call per file. It reports a call in another YAML form, as a difference could then go unseen, and an expression
 (`${{ ... }}`) as a value: that can be another one in a release, also when both files have the same expression. Only the
 `uses:` line of the call and comment lines may name `package-ci.yml`, and when one of the two files has a call, the other one
-must have one too.
+must have one too. The lint also compares `has-core`, `adapters` and `test-frameworks` with the projects in `src/` and
+`tests/`, as a project that they leave out would ship and run nowhere, and the `has-core` and `adapters` of
+`package-publish`, which fails a release with other packages than those.
 
 ### Repository contract
 
@@ -108,9 +113,33 @@ The workflow finds everything by convention:
 | `tests/<Package>.TUnit.SmokeTest/` | External consumer of the packed adapter; assembly name `Smoke.Consumer` |
 | `.config/codecoverage.settings.xml` | Coverage scope |
 | `packages.lock.json` | Lock file per project; the restore runs with `--locked-mode` (the smoke test project has none, because it consumes the package packed in the same run) |
-| `.config/dotnet-tools.json` | Must include `dotnet-reportgenerator-globaltool` (the coverage merge: with `has-core`, or when the adapter test project targets more than one framework, there is more than one report), `cyclonedx` (the release SBOM) and `docfx` (the documentation site); `family_sync.py` checks all three |
+| `.config/dotnet-tools.json` | Must include `dotnet-reportgenerator-globaltool` (the coverage merge: with more than one test project, or with one that targets more than one framework, there is more than one report), `cyclonedx` (the release SBOM) and `docfx` (the documentation site); `family_sync.py` checks all three |
 | `src/*/CompatibilitySuppressions.xml` | ApiCompat suppressions, committed; pack regenerates them, and a changed or new file fails the build |
 | `tests/ReadmeSamples.Prelude.cs` | Optional: what the README samples use without declaring it (see [README code samples](#readme-code-samples)) |
+
+### More test frameworks
+
+A repository can have more adapters than the one for TUnit, and other ones. `adapters` names them all, by the part of the
+package name after `<Package>.`. For `adapters: MSTest Xunit.Aot` the workflow expects, and packs, tests and releases:
+
+| Path | For each name in |
+| --- | --- |
+| `src/<Package>.<name>/` | `adapters` |
+| `tests/<Package>.<name>.Tests/`, run with coverage | `adapters` and `test-frameworks` |
+| `tests/<Package>.<name>.SmokeTest/`, assembly name `Smoke.Consumer` | `adapters` and `test-frameworks` |
+| `tests/<Package>.SnapshotTests/`, public API snapshot tests | one, instead of `tests/<Package>.TUnit.SnapshotTests/`, when `TUnit` is not in `adapters` |
+
+`test-frameworks` is for a core package that works in a test framework as it is: its tests and its smoke test run in that
+framework, and there is no package for it. Every package of a repository has the same version. The TUnit contract tests of a
+release run only for a repository with a TUnit adapter.
+
+Every test project is a program that `dotnet run` starts, on Microsoft.Testing.Platform, and takes the coverage options of
+`Microsoft.Testing.Extensions.CodeCoverage`; a smoke test project needs no coverage. The [Native AOT gate](#jobs) publishes
+every smoke test project. One whose test framework cannot run natively turns that off with
+`<SmokeNativeAot>false</SmokeNativeAot>`, which the run shows as a notice, and at least one must run natively.
+`scripts/package_layout.sh` gives every job the names of the packages and the projects.
+
+`package-publish` takes the same `adapters`. It has a step for the SBOM of each package, for six packages at most.
 
 ### Jobs
 
@@ -119,10 +148,10 @@ A job that builds or tests has its system and processor in its name; a caller's 
 | Job | Runs | What it does |
 | --- | --- | --- |
 | `Build, test & pack (Linux x64)` | always | Every gate below: the suites with coverage, pack, the smoke test, the Native AOT gate; with `release: true` also the release files |
-| `Test (Windows x64)` | always | Build, and the core, adapter and snapshot suites on every target framework, the core and adapter suites with coverage outside a release (for Codecov only): paths, line endings, links, file modes and owners differ from Linux |
+| `Test (Windows x64)` | always | Build, and every suite on every target framework, with coverage outside a release, except for the snapshot suite (for Codecov only): paths, line endings, links, file modes and owners differ from Linux |
 | `Test (macOS ARM64)` | with `test-macos-arm64: true` | The same as on Windows |
 | `Test (Linux ARM64)` | with `test-linux-arm64: true` | The same as on Windows, without coverage: it runs the code that the Linux x64 job runs |
-| `TUnit contract (Linux x64)` | release builds | The [TUnit contract tests](#the-tunit-contract-tests) on the TUnit minimum of the packed adapter |
+| `TUnit contract (Linux x64)` | release builds | The [TUnit contract tests](#the-tunit-contract-tests) on the TUnit minimum of the packed TUnit adapter |
 | `Upload coverage` | other builds | The coverage reports of Linux x64, Windows and macOS to Codecov in one upload, with the only OIDC token; also when a test job failed or never got a runner, with the reports there are |
 
 The coverage thresholds apply to the merged report of the Linux x64 job only. Windows and macOS collect coverage too, for
@@ -149,25 +178,24 @@ GitHub has more runners (macOS on Intel, Windows on ARM). One that a package nee
 ### Target frameworks
 
 Each test project's frameworks come from the project itself (`TargetFrameworks`, or `TargetFramework`), read with
-`dotnet msbuild -getProperty` (`scripts/target_frameworks.sh`). The core, adapter and snapshot suites, the smoke test
+`dotnet msbuild -getProperty` (`scripts/target_frameworks.sh`). The suites (`scripts/run_suites.sh`), the smoke tests
 and the Native AOT gate run once per framework, and the coverage reports of all runs are merged before the thresholds
-apply. On Windows, and on the other systems of the package, the three suites run once per framework too (see [Jobs](#jobs)). The SDK comes from
-`global.json`, so it must support the newest framework the projects target (the .NET 11 SDK for `net11.0`; the .NET
-10 SDK fails with `NETSDK1045`). For every other .NET version the projects target, the workflow installs that
-version's SDK for its runtime, and `global.json` keeps selecting the pinned one. So once `global.json` selects the
-.NET 11 SDK, a repository adds `net11.0` next to `net10.0` by changing its projects only. A test project must target
-`netX.Y` frameworks only.
+apply. On Windows, and on the other systems of the package, the suites run once per framework too (see [Jobs](#jobs)).
+The SDK comes from `global.json`, so it must support the newest framework the projects target (the .NET 11 SDK for
+`net11.0`; the .NET 10 SDK fails with `NETSDK1045`). For every other .NET version the projects target, the workflow
+installs that version's SDK for its runtime, and `global.json` keeps selecting the pinned one. So once `global.json`
+selects the .NET 11 SDK, a repository adds `net11.0` next to `net10.0` by changing its projects only. A test project
+must target `netX.Y` frameworks only.
 
-Every project of a repository lists the target frameworks of the adapter project, except a Roslyn component: a
-source generator or analyzer that ships inside a package, which targets `netstandard2.0`, the target the C# compiler
-loads it from. A project is one when its last unconditioned declaration of the property, in an unconditioned property
-group directly under the project, is `<IsRoslynComponent>true</IsRoslynComponent>`. The `.NET` badge and every
-requirements line of every README (a line with the `**Requirements:**` label, a line that starts with a plain
-`Requirements:`, or a line with `TUnit X.Y.Z or later`) name exactly those .NET versions (the root and adapter READMEs
-must have both). `family_lint.py` checks this, so a framework added to the projects but not to a README fails the
-lint.
-Per framework, the .NET release gate below checks that no shipped runtime, ASP.NET Core or extensions package comes
-from a newer .NET release.
+Every project of a repository lists the target frameworks of the TUnit adapter (of the core in a repository without
+one), except a Roslyn component: a source generator or analyzer that ships inside a package, which targets
+`netstandard2.0`, the target the C# compiler loads it from. A project is one when its last unconditioned declaration of
+the property, in an unconditioned property group directly under the project, is
+`<IsRoslynComponent>true</IsRoslynComponent>`. The `.NET` badge and every requirements line of every README (a line with
+the `**Requirements:**` label, a line that starts with a plain `Requirements:`, or a line with `TUnit X.Y.Z or later`)
+name exactly those .NET versions (the root README and the one of every adapter must have both). `family_lint.py` checks
+this, so a framework added to the projects but not to a README fails the lint. Per framework, the .NET release gate
+below checks that no shipped runtime, ASP.NET Core or extensions package comes from a newer .NET release.
 
 When `global.json` moves to the .NET 11 SDK, pack writes `CompatibilitySuppressions.xml` without a byte order mark.
 The suppression check below compares the file byte for byte (apart from line endings), so commit the file as pack
@@ -186,7 +214,7 @@ expectation message changes with a failure text, and the compiler's state machin
 generated class that is renumbered whenever a method is added. Neither changes what a consumer compiles against, so
 the suppression file records only real API differences.
 
-The smoke test project references the adapter as
+A smoke test project references its package, for example, as
 `<PackageReference Include="<Package>.TUnit" Version="$(SmokePackageVersion)" />` with a `*-*` default for
 `SmokePackageVersion`, so CI tests exactly the version it just packed.
 
@@ -211,8 +239,9 @@ Besides the tests, `package-ci.yml` checks what a consumer gets:
 #### README code samples
 
 `scripts/readme_samples.py` turns every C# sample of the root README and the package READMEs (`src/*/README.md`)
-into a project, `tests/.readme-samples/` (generated, not committed), and the step builds it against the packed
-packages. The project takes the smoke test project's package references, with the packed version and their
+into a project, `tests/.readme-samples/<name>/` (generated, not committed), for each smoke test project
+(`tests/<Package>.<name>.SmokeTest/`), and the step builds it against the packed
+packages. The project takes the smoke test project's SDK and package references, with the packed version and their
 per-framework conditions (a dependency with a version per target framework keeps it), and turns implicit usings and
 nullable reference types on, as in a consumer's project. A nullable warning in a sample is an error, because it breaks
 the build of a consumer that treats warnings as errors. `#line` directives map every sample line back to its README, so
@@ -223,14 +252,14 @@ The compiler reports errors inside method bodies only once every declaration com
 waves: build again after each round until the list is empty.
 
 To build the samples locally, pack with a new version that no release has, from the repository root, and give the
-script that version:
+script that version and the name and target frameworks of each smoke test project, one per line:
 
 ```sh
 VERSION=99.0.0-local.$(date +%Y%m%d%H%M%S)
 dotnet pack -c Release -o artifacts -p:Version=$VERSION
-python3 <assertions-ci>/scripts/readme_samples.py <Package> $VERSION "net10.0;net11.0"
-dotnet restore tests/.readme-samples/ReadmeSamples.csproj --force-evaluate
-dotnet build tests/.readme-samples/ReadmeSamples.csproj --no-restore
+python3 <assertions-ci>/scripts/readme_samples.py <Package> $VERSION "<Package>.TUnit.SmokeTest net10.0 net11.0"
+dotnet restore tests/.readme-samples/TUnit/ReadmeSamples.csproj --force-evaluate
+dotnet build tests/.readme-samples/TUnit/ReadmeSamples.csproj --no-restore
 ```
 
 The restore takes the packed packages from `artifacts` through the smoke test's NuGet.config. Each pack gets its own
@@ -244,6 +273,10 @@ The conventions:
 - A fenced block whose info string starts with `csharp`, `cs` or `c#` is a sample. ` ```csharp no-compile ` opts a
   block out: pseudo code, a deliberately wrong example, a sample of another package. A block inside a block quote
   (`> `) is no sample: a quote is an aside, such as an example of a mistake.
+- A sample compiles in the project of every test framework. One for a single test framework names it, as in
+  ` ```csharp NUnit `, and compiles in that project only; ` ```csharp MSTest NUnit ` compiles in both. The name is the one
+  in the name of the smoke test project (`Xunit.Aot` is another one than `Xunit`), in any case. GitHub and nuget.org show
+  such a block like any other C# block.
 - Every fenced block of a README must close (CommonMark). A closing fence has nothing but the fence characters on its
   line and is indented at most three spaces, counted from the content of its list item or block quote. A line
   such as "\`\`\` More text." does not close a block: GitHub and nuget.org then render the rest of the README as code,
@@ -259,6 +292,7 @@ The conventions:
 - `tests/ReadmeSamples.Prelude.cs` declares what the samples use without declaring it: global usings, types in
   namespace `ReadmeSamples`, and fields or helpers of `public partial class Prelude` there, from which every wrapping
   class derives. A field `protected FakeLogCollector collector = new();` serves every sample that uses `collector`.
+  `tests/ReadmeSamples.Prelude.<name>.cs` does the same for the samples in one test framework.
 - The samples see the packages the smoke test project references. A sample that needs another package (for example
   `Microsoft.Extensions.TimeProvider.Testing` for `FakeTimeProvider`) needs that reference in the smoke test project,
   or the `no-compile` mark when the package would only serve the sample.
@@ -272,7 +306,7 @@ always match the pinned version. `family_sync.py --write` writes the callers (se
 
 | Workflow | Caller needs | What it runs |
 | --- | --- | --- |
-| `package-lint.yml` | `contents: read` | `scripts/family_lint.py`: the CHANGELOG format (with an `[unreleased]` link that compares from the newest version), the same `<Version>`, once, in all projects under `src/`, in the form `1.2.0` or `1.2.0-preview.1` and not behind the CHANGELOG, the same inputs for `package-ci.yml` in `ci.yml` and `release.yml` (except `release`), the `<PackageTags>` order, known British spellings in the tracked text files (a word list, not a dictionary), the README facts (the TUnit minimum in every README equals the central TUnit version; the adapter README names every sibling package; the first `SECURITY.md` supported-versions row is the current `X.Y.x` line), the target frameworks (every project lists those of the adapter, a Roslyn component `netstandard2.0`, and the .NET badge and requirements line of every README name the same .NET versions), `family_sync.py`'s template check, and typos with the family dictionary (`typos/family.toml`; a line ending in a `spellchecker:disable-line` comment is skipped) |
+| `package-lint.yml` | `contents: read` | `scripts/family_lint.py`: the CHANGELOG format (with an `[unreleased]` link that compares from the newest version), the same `<Version>`, once, in all projects under `src/`, in the form `1.2.0` or `1.2.0-preview.1` and not behind the CHANGELOG, the same inputs for `package-ci.yml` in `ci.yml` and `release.yml` (except `release`), with a `has-core`, `adapters` and `test-frameworks` that fit the projects, as those of `package-publish` must, the `<PackageTags>` order, known British spellings in the tracked text files (a word list, not a dictionary), the README facts (the minimum of a test framework in every README, as in `TUnit 1.95.10 or later`, and the version of `MSTest.Sdk` in a project example equal its central version; the README of the TUnit adapter names every sibling package; the first `SECURITY.md` supported-versions row is the current `X.Y.x` line), the target frameworks (every project lists those of the TUnit adapter, or of the core without one, a Roslyn component `netstandard2.0`, and the .NET badge and requirements line of every README name the same .NET versions), `family_sync.py`'s template check, and typos with the family dictionary (`typos/family.toml`; a line ending in a `spellchecker:disable-line` comment is skipped) |
 | `package-docs.yml` | input `package`; `contents: read`, `pages: write`, `id-token: write` | Build, Markdown pages from the repository files, `scripts/docs_linkcheck.py`, docfx, and on pushes the GitHub Pages deployment |
 | `package-codeql.yml` | `contents: read`, `security-events: write`, `actions: read` | CodeQL for C# (the shipped projects, built) and the workflows, `security-extended` queries, `codeql/package-config.yml` |
 | `package-zizmor.yml` | `contents: read`, `actions: read` | zizmor on the repository's workflows, blocking on any finding |
@@ -304,7 +338,7 @@ TUnit has its own tests for each of these fixes. These show that our packages ca
 The workflow runs on every pull request, so its two checks (`TUnit contract (net10.0, Linux x64)` and
 `TUnit contract (net11.0, Linux x64)`) can be required: Renovate then cannot merge a TUnit release that breaks the
 contract into this repository. A package takes a TUnit update on its own CI; its release build runs the contract tests on
-the TUnit minimum of the packed adapter before anything is published (see
+the TUnit minimum of the packed TUnit adapter before anything is published (see
 [Releasing](#releasing-package-ciyml--package-publish)).
 
 Run it locally with `dotnet run --project tests/TUnitContract -f net10.0` (or `net11.0`), and on the minimum with
@@ -360,10 +394,11 @@ application entry point and a test host, which is more than a contract test shou
 ```
 
 It reads the preset from this repository's default branch, so a Renovate change lands once for all repositories.
-Besides the shared rules (semver for NuGet, the TUnit group, auto-merge of non-major updates, the commit conventions),
-it has four family rules:
-- **TUnit version literals:** the `TUnit X.Y.Z or later` line of every README, the smoke test's `TUnit` reference and
-  the bug-report form move in the same pull request as `Directory.Packages.props`.
+Besides the shared rules (semver for NuGet, a group for each test framework, auto-merge of non-major updates, the commit
+conventions), it has four family rules:
+- **Version literals of the test frameworks:** the `TUnit X.Y.Z or later` line of every README, the smoke test's `TUnit`
+  reference and the bug-report form move in the same pull request as `Directory.Packages.props`. So do the lines for
+  MSTest (also `<Project Sdk="MSTest.Sdk/X.Y.Z">` in a README), NUnit and xUnit.net v3.
 - **Packages that ship one version per .NET release** (`Microsoft.AspNetCore.*`, `Microsoft.Bcl.*`,
   `Microsoft.Extensions.*`, `System.Numerics.Tensors`): no major updates. Each target framework takes the version of
   its own .NET release (a conditional `ItemGroup` per framework in `Directory.Packages.props`), so a new major belongs
@@ -372,9 +407,9 @@ it has four family rules:
   only these names.
 - **The SDK and SourceLink** (`dotnet-sdk`, `Microsoft.SourceLink.GitHub`): a major update waits for approval in the
   Dependency Dashboard, because it comes with a new .NET release.
-- **Roslyn components** (`src/*.Generator/*.csproj`, `src/*.Analyzers/*.csproj`): no updates of
-  `Microsoft.CodeAnalysis.Common` and `Microsoft.CodeAnalysis.CSharp`. Such a project references Roslyn below the
-  central version on purpose: a compiler loads it only when that version is at or below its own, and the oldest
+- **Roslyn components** (`src/*.Generator/*.csproj`, `src/*.Analyzers/*.csproj`, `src/*.CodeFixes/*.csproj`): no updates
+  of `Microsoft.CodeAnalysis.CSharp`, `Microsoft.CodeAnalysis.CSharp.Workspaces` and the packages they build on. Such a
+  project references Roslyn below the central version on purpose: a compiler loads it only when that version is at or below its own, and the oldest
   supported SDK (.NET 10) ships Roslyn 5.0. An update would pass CI, which builds with the newest SDK, and drop the
   component for every older SDK; the version is raised by hand when the oldest supported SDK moves. The central
   version, which the test projects use, stays automatic.
@@ -384,19 +419,21 @@ it has four family rules:
 `templates/package/` holds the files every package repository shares, at their path in the repository: the
 `.gitattributes` and `.gitignore`, `Directory.Build.props` and `Directory.Build.targets`, the community files,
 `CONVENTIONS.md` (the code conventions of the family), the docs-site files, the Renovate configuration, the workflow
-callers, and the smoke test's `NuGet.config` (at `tests/{{Package}}.TUnit.SmokeTest/`). The callers are stored as
+callers, and the `NuGet.config` of every smoke test (at `tests/{{Smoke}}/`). The callers are stored as
 `<name>.yml.template`, so no tool in this repository (actionlint, zizmor, CodeQL) reads them as workflows, and
-`docs/docfx.json` as `docfx.json.template`, because its `{{core}}` line is not valid JSON; `family_sync.py` writes them
+`docs/docfx.json` as `docfx.json.template`, because its `{{packages}}` line is not valid JSON; `family_sync.py` writes them
 without the suffix. This repository's own Renovate configuration adds the templates to its
 GitHub Actions files, so their action pins stay current, and leaves the `{{assertions-ci}}` placeholder alone.
 Placeholders:
 
 | Placeholder | Value |
 | --- | --- |
-| `{{Package}}` | The package name without `.TUnit`, from `src/<Package>.TUnit/`; also in a template's path |
+| `{{Package}}` | The package name without `.TUnit`, from `src/<Package>.TUnit/`, or from `src/<Package>/` in a repository without a TUnit adapter |
+| `{{repository}}` | The name of the repository: `<Package>.TUnit`, or `<Package>` without a TUnit adapter |
+| `{{Smoke}}` | In a template's path: the template is written for each smoke test project, and `{{Smoke}}` is its name, also in the text |
 | `{{domain}}` | The documentation domain, the lowercase package name plus `.dev` |
 | `{{assertions-ci}}` | The assertions-ci pin of the repository's own `ci.yml` (`<sha> # vX.Y.Z`), so every caller uses the same commit |
-| `{{core}}` at the start of a line | The line is kept only when the repository has a core package (`src/<Package>/`) |
+| `{{packages}}` at the start of a line | The line is written for each package the repository ships, the core first, with `{{package}}` its name and `{{comma}}` a comma, except in the last line |
 
 ```bash
 python3 path/to/assertions-ci/scripts/family_sync.py            # check (exit 1 on drift)
@@ -554,7 +591,7 @@ A release has two jobs in the package repository's own `release.yml`:
 1. **build**: `package-ci.yml` with `release: true`.
    - It runs every CI gate (tests, coverage, license gate, smoke test, Native AOT) on the exact packages that
      ship, the tests on Windows and on the other systems of the package, and the TUnit contract tests on the
-     TUnit minimum of the packed adapter.
+     TUnit minimum of the packed TUnit adapter.
    - It adds the version gate, the release notes, and a CycloneDX SBOM and an OpenVEX document per package.
    - It uploads all of it with a `SHA256SUMS` file as the `release-packages` artifact.
    - The job can only read the repository, so build and test code never runs next to a publishing credential.
@@ -620,15 +657,16 @@ jobs:
           checksum: ${{ needs.build.outputs.checksum }}
 ```
 
-A repository without a core package passes `has-core: false` to both `package-ci.yml` and `package-publish`. One that
-tests on more systems (`test-macos-arm64: true`, `test-linux-arm64: true`) passes that to `package-ci.yml` only, here and
-in `ci.yml`.
+A repository without a core package passes `has-core: false` to both `package-ci.yml` and `package-publish`, and one
+with other adapters than TUnit passes `adapters` to both. One that tests in more frameworks (`test-frameworks`) or on
+more systems (`test-macos-arm64: true`, `test-linux-arm64: true`) passes that to `package-ci.yml` only, here and in
+`ci.yml`.
 
 ### What the build job adds with `release: true`
 
 1. **Version gate.**
-   - On a tag `v<version>`, the core and adapter csproj files must both declare `<Version>` `<version>`.
-   - On a branch (a dry-run), the two must agree with each other.
+   - On a tag `v<version>`, the csproj file of every package must declare `<Version>` `<version>`.
+   - On a branch (a dry-run), they must agree with each other.
 2. **Release notes** from the `## [<version>]` section of `CHANGELOG.md`; a missing or empty section fails.
 3. **SBOM and VEX** per package, after all gates passed:
    - a CycloneDX 1.6 SBOM, with build-time packages listed with scope `excluded`;
@@ -637,7 +675,7 @@ in `ci.yml`.
 
 The test jobs, on Windows and on the other systems of the package, run in a release build too, and the publish job waits
 for them. Another job runs the [TUnit contract tests](#the-tunit-contract-tests) on the minimum TUnit version that the
-packed adapter declares, on `net10.0` and `net11.0`: that is the version consumers get. A release raises it, so a
+packed TUnit adapter declares, on `net10.0` and `net11.0`: that is the version consumers get. A release raises it, so a
 regression stops the release here. When the minimum is older than `TUnitContractMinimum` of the contract tests, they
 are skipped with a notice: that version does not have every fix yet. The adapter declares one inclusive minimum for
 every TUnit dependency in every target framework, as central package management gives it; anything else fails the
@@ -676,7 +714,8 @@ gh attestation verify LogAssertions.TUnit.0.13.0.nupkg --bundle LogAssertions.0.
 | Input | Default | Meaning |
 | --- | --- | --- |
 | `package` | (required) | Package name without the `.TUnit` suffix |
-| `has-core` | `'true'` | `'false'` when the repository ships only the adapter package |
+| `has-core` | `'true'` | `'false'` when the repository ships no framework-agnostic core |
+| `adapters` | `TUnit` | The `adapters` of `package-ci.yml` |
 | `version` | (required) | The build job's `version` output |
 | `checksum` | (required) | The build job's `checksum` output |
 

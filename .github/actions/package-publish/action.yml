@@ -15,6 +15,10 @@ inputs:
     description: "'true' when the repository ships the framework-agnostic core package."
     required: false
     default: 'true'
+  adapters:
+    description: The adapters input of the package-ci.yml release build, the test frameworks with a package of their own.
+    required: false
+    default: TUnit
   version:
     description: The version output of the package-ci.yml release build.
     required: true
@@ -28,20 +32,10 @@ runs:
     - name: Validate inputs
       shell: bash
       env:
-        PACKAGE: ${{ inputs.package }}
-        HAS_CORE: ${{ inputs.has-core }}
         VERSION: ${{ inputs.version }}
         CHECKSUM: ${{ inputs.checksum }}
       run: |
         FAILED=0
-        if [[ ! "$PACKAGE" =~ ^[A-Z][A-Za-z0-9]*Assertions$ ]]; then
-          echo "::error::Input 'package' must be a package name such as LogAssertions, got '$PACKAGE'"
-          FAILED=1
-        fi
-        if [[ "$HAS_CORE" != true && "$HAS_CORE" != false ]]; then
-          echo "::error::Input 'has-core' must be 'true' or 'false', got '$HAS_CORE'"
-          FAILED=1
-        fi
         if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
           echo "::error::Input 'version' must be a semantic version, got '$VERSION'"
           FAILED=1
@@ -51,6 +45,16 @@ runs:
           FAILED=1
         fi
         exit "$FAILED"
+
+    - name: Packages
+      # The names of the packages, from the inputs, which this checks too (see the script).
+      id: layout
+      shell: bash
+      env:
+        PACKAGE: ${{ inputs.package }}
+        HAS_CORE: ${{ inputs.has-core }}
+        ADAPTERS: ${{ inputs.adapters }}
+      run: bash "$GITHUB_ACTION_PATH/../../../scripts/package_layout.sh"
 
     - name: Verify tag
       # A signed, annotated tag v<version> that still points to the commit this run built, on the default branch, and that
@@ -74,8 +78,7 @@ runs:
       # exactly what the build produced.
       shell: bash
       env:
-        PACKAGE: ${{ inputs.package }}
-        HAS_CORE: ${{ inputs.has-core }}
+        PACKAGES: ${{ steps.layout.outputs.packages }}
         VERSION: ${{ inputs.version }}
         CHECKSUM: ${{ inputs.checksum }}
       run: |
@@ -89,10 +92,8 @@ runs:
           echo "::error::A release file does not match SHA256SUMS"
           exit 1
         fi
-        IDS=("${PACKAGE}.TUnit")
-        if [ "$HAS_CORE" = true ]; then IDS=("$PACKAGE" "${PACKAGE}.TUnit"); fi
         EXPECTED=(RELEASE_NOTES.md)
-        for ID in "${IDS[@]}"; do
+        for ID in $PACKAGES; do
           EXPECTED+=("${ID}.${VERSION}.nupkg" "${ID}.${VERSION}.snupkg" "${ID}.${VERSION}.cdx.json" "${ID}.${VERSION}.vex.json")
         done
         # sha256sum separates hash and name with "  " (text mode) or " *" (binary mode).
@@ -115,8 +116,7 @@ runs:
       id: published
       shell: bash
       env:
-        PACKAGE: ${{ inputs.package }}
-        HAS_CORE: ${{ inputs.has-core }}
+        PACKAGES: ${{ steps.layout.outputs.packages }}
         VERSION: ${{ inputs.version }}
         COMMIT: ${{ steps.tag.outputs.commit }}
       run: python3 "$GITHUB_ACTION_PATH/../../../scripts/published_version.py"
@@ -131,19 +131,48 @@ runs:
           ${{ runner.temp }}/package-release/*.nupkg
           ${{ runner.temp }}/package-release/*.snupkg
 
-    - name: Attest CycloneDX SBOM (core)
-      # Exact file names: sbom-path takes one file, and a <Package>.*.nupkg glob would also match the adapter.
-      if: inputs.has-core == 'true'
+    # A step per package, as sbom-path takes one file and an action has no loops: MAX_PACKAGES of package_layout.sh is their
+    # number. Exact file names, because a <Package>.*.nupkg glob would also match the packages of the adapters.
+    - name: Attest CycloneDX SBOM (1)
       uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
       with:
-        subject-path: ${{ runner.temp }}/package-release/${{ inputs.package }}.${{ inputs.version }}.nupkg
-        sbom-path: ${{ runner.temp }}/package-release/${{ inputs.package }}.${{ inputs.version }}.cdx.json
+        subject-path: ${{ runner.temp }}/package-release/${{ steps.layout.outputs.package-1 }}.${{ inputs.version }}.nupkg
+        sbom-path: ${{ runner.temp }}/package-release/${{ steps.layout.outputs.package-1 }}.${{ inputs.version }}.cdx.json
 
-    - name: Attest CycloneDX SBOM (adapter)
+    - name: Attest CycloneDX SBOM (2)
+      if: steps.layout.outputs.package-2 != ''
       uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
       with:
-        subject-path: ${{ runner.temp }}/package-release/${{ inputs.package }}.TUnit.${{ inputs.version }}.nupkg
-        sbom-path: ${{ runner.temp }}/package-release/${{ inputs.package }}.TUnit.${{ inputs.version }}.cdx.json
+        subject-path: ${{ runner.temp }}/package-release/${{ steps.layout.outputs.package-2 }}.${{ inputs.version }}.nupkg
+        sbom-path: ${{ runner.temp }}/package-release/${{ steps.layout.outputs.package-2 }}.${{ inputs.version }}.cdx.json
+
+    - name: Attest CycloneDX SBOM (3)
+      if: steps.layout.outputs.package-3 != ''
+      uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+      with:
+        subject-path: ${{ runner.temp }}/package-release/${{ steps.layout.outputs.package-3 }}.${{ inputs.version }}.nupkg
+        sbom-path: ${{ runner.temp }}/package-release/${{ steps.layout.outputs.package-3 }}.${{ inputs.version }}.cdx.json
+
+    - name: Attest CycloneDX SBOM (4)
+      if: steps.layout.outputs.package-4 != ''
+      uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+      with:
+        subject-path: ${{ runner.temp }}/package-release/${{ steps.layout.outputs.package-4 }}.${{ inputs.version }}.nupkg
+        sbom-path: ${{ runner.temp }}/package-release/${{ steps.layout.outputs.package-4 }}.${{ inputs.version }}.cdx.json
+
+    - name: Attest CycloneDX SBOM (5)
+      if: steps.layout.outputs.package-5 != ''
+      uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+      with:
+        subject-path: ${{ runner.temp }}/package-release/${{ steps.layout.outputs.package-5 }}.${{ inputs.version }}.nupkg
+        sbom-path: ${{ runner.temp }}/package-release/${{ steps.layout.outputs.package-5 }}.${{ inputs.version }}.cdx.json
+
+    - name: Attest CycloneDX SBOM (6)
+      if: steps.layout.outputs.package-6 != ''
+      uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+      with:
+        subject-path: ${{ runner.temp }}/package-release/${{ steps.layout.outputs.package-6 }}.${{ inputs.version }}.nupkg
+        sbom-path: ${{ runner.temp }}/package-release/${{ steps.layout.outputs.package-6 }}.${{ inputs.version }}.cdx.json
 
     - name: Provenance bundle
       # The Sigstore bundle of the provenance attestation, attached to the GitHub release as
@@ -187,14 +216,11 @@ runs:
       shell: bash
       env:
         NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
-        PACKAGE: ${{ inputs.package }}
-        HAS_CORE: ${{ inputs.has-core }}
+        PACKAGES: ${{ steps.layout.outputs.packages }}
         VERSION: ${{ inputs.version }}
         PRESENT: ${{ steps.published.outputs.present }}
       run: |
-        IDS=("${PACKAGE}.TUnit")
-        if [ "$HAS_CORE" = true ]; then IDS=("$PACKAGE" "${PACKAGE}.TUnit"); fi
-        for ID in "${IDS[@]}"; do
+        for ID in $PACKAGES; do
           FLAGS=()
           if [[ " $PRESENT " == *" $ID "* ]]; then FLAGS+=(--skip-duplicate); fi
           if ! dotnet nuget push "$RUNNER_TEMP/package-release/${ID}.${VERSION}.nupkg" \
@@ -236,16 +262,14 @@ runs:
       shell: bash
       env:
         PACKAGE: ${{ inputs.package }}
-        HAS_CORE: ${{ inputs.has-core }}
+        PACKAGES: ${{ steps.layout.outputs.packages }}
         VERSION: ${{ inputs.version }}
         TAG: ${{ github.ref_name }}
       run: |
-        IDS=("${PACKAGE}.TUnit")
-        if [ "$HAS_CORE" = true ]; then IDS=("$PACKAGE" "${PACKAGE}.TUnit"); fi
         {
           echo "### Released ${PACKAGE} ${VERSION}"
           echo
-          for ID in "${IDS[@]}"; do
+          for ID in $PACKAGES; do
             echo "- [${ID} ${VERSION} on nuget.org](https://www.nuget.org/packages/${ID}/${VERSION})"
           done
           echo "- [GitHub release ${TAG}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${TAG})"

@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
 """Turns the C# samples of a package repository's READMEs into a project that compiles them against the packed packages.
 
-Usage: readme_samples.py <package> <version> <frameworks> [<repo root>]
+Usage: readme_samples.py <package> <version> <projects> [<repo root>]
 
-Writes tests/.readme-samples/ (not committed): ReadmeSamples.csproj with the smoke test project's package references,
-the adapter at the packed version, implicit usings and nullable reference types on, as in a consumer's project; the
-smoke test's NuGet.config; and one generated file per sample. `dotnet build` on the project then compiles every sample,
-and a nullable warning in one is an error. The conventions:
+<projects> has a line per smoke test project: its name (<Package>.<test framework>.SmokeTest) and its target frameworks. For
+each it writes tests/.readme-samples/<test framework>/ (not committed): ReadmeSamples.csproj with the SDK and the package
+references of the smoke test project, the packages of this repository at the packed version, implicit usings and nullable
+reference types on, as in a consumer's project; and one generated file per sample. The NuGet.config of the smoke tests goes to
+tests/.readme-samples/. `dotnet build` on a project then compiles every sample, and a nullable warning in one is an error.
+The conventions:
 - a fenced block whose info string starts with csharp, cs or c# is a sample; `csharp no-compile` opts a block out
   (pseudo code, a deliberately wrong example, an excerpt that cannot stand on its own), and a block inside a block quote
   is no sample (a quote is an aside, such as an example of a mistake);
+- a sample compiles in the project of every test framework. `csharp NUnit` compiles in that of NUnit only, and more names,
+  as in `csharp MSTest NUnit`, in those of each. The name is the one in the name of the smoke test project, in any case;
 - a sample may mix what a consumer writes in different places: its leading using and preprocessor directives go to the
   top of the file, each top-level type or namespace declaration into the sample's namespace, each member declaration
   (one that starts with an attribute, an access modifier or readonly) into a class, and every other line, in order,
@@ -18,6 +22,7 @@ and a nullable warning in one is an error. The conventions:
   its own, its namespace prefixed with the sample's (so two samples may declare the same types);
 - tests/ReadmeSamples.Prelude.cs, when present, declares what samples use without declaring it themselves: types in
   namespace ReadmeSamples, and members of `public partial class Prelude` there, which every wrapping class derives from;
+  tests/ReadmeSamples.Prelude.<test framework>.cs does so for one test framework;
 - #line directives map every part back to its README line, so a compiler error names the README line.
 
 Exit codes: 0 when the project is written, 2 for wrong arguments, and 3 when a README has a code block that no fence
@@ -30,12 +35,18 @@ import re
 import shutil
 import sys
 import xml.etree.ElementTree as ET
-from xml.sax.saxutils import quoteattr
+from collections.abc import Iterable
+from xml.sax.saxutils import escape, quoteattr
 
 import markdown_fences
 
 OUTPUT = os.path.join("tests", ".readme-samples")
-PRELUDE = "ReadmeSamples.Prelude.cs"
+SMOKE_SUFFIX = ".SmokeTest"
+# What makes the smoke test project a test project of its framework, besides its SDK and packages: xUnit.net v3 needs an
+# executable, and NUnit runs as one with this property.
+COPIED_PROPERTIES = ("OutputType", "EnableNUnitRunner")
+DEFAULT_SDK = "Microsoft.NET.Sdk"
+PRELUDE = "ReadmeSamples.Prelude"
 LANGUAGES = ("csharp", "cs", "c#")
 OPT_OUT = "no-compile"
 # The exit code for a README code block that no fence closes; package-ci.yml fails on it in report mode too.
@@ -56,13 +67,21 @@ class UnclosedFence(ValueError):
 
 class Sample:
     """One C# block of a README: its file, the README line of its first line, and its lines. `source` is the path the
-    #line directives name (absolute in the generated project, so an error points at the README itself)."""
+    #line directives name (absolute in the generated project, so an error points at the README itself), and `words` the rest
+    of its info string in lower case, which can name test frameworks."""
 
-    def __init__(self, readme: str, first_line: int, lines: list[str], source: 'str | None' = None):
+    def __init__(self, readme: str, first_line: int, lines: list[str], source: 'str | None' = None,
+                 words: Iterable[str] = ()):
         self.readme = readme
         self.first_line = first_line
         self.lines = lines
         self.source = source or readme
+        self.words = frozenset(word.lower() for word in words)
+
+    def compiles_in(self, framework: str, frameworks: Iterable[str]) -> bool:
+        """Whether the sample belongs to a test framework: it names that one, or none of all the frameworks."""
+        named = self.words & {name.lower() for name in frameworks}
+        return not named or framework.lower() in named
 
 
 class Part:
@@ -217,7 +236,7 @@ def samples_of(readme: str, text: str, source: 'str | None' = None) -> 'tuple[li
             if OPT_OUT in info[1:]:
                 skipped += 1
             else:
-                samples.append(Sample(readme, block.start + 2, lines[block.start + 1:block.end], source))
+                samples.append(Sample(readme, block.start + 2, lines[block.start + 1:block.end], source, info[1:]))
     return samples, skipped
 
 
@@ -278,18 +297,28 @@ def _both(group_condition: 'str | None', item_condition: 'str | None') -> 'str |
     return group_condition or item_condition
 
 
-def package_references(smoke_csproj: str, package: str, version: str) -> 'list[tuple[str | None, str, str]]':
-    """The smoke project's package references as (framework condition, name, version), the adapter at the packed
-    version. A condition on the target framework, on the item or its item group, is kept (both, when both have one):
+def package_references(smoke_project: ET.Element, package: str, version: str) -> 'list[tuple[str | None, str, str]]':
+    """The smoke project's package references as (framework condition, name, version), the packages of this repository at the
+    packed version. A condition on the target framework, on the item or its item group, is kept (both, when both have one):
     the smoke project gives a dependency a version per framework that way (dpfa Proj0028 puts it on the group)."""
     references = []
-    for group in ET.parse(smoke_csproj).getroot().iter("ItemGroup"):
+    for group in smoke_project.iter("ItemGroup"):
         group_condition = _framework_condition(group.get("Condition"))
         for item in group.findall("PackageReference"):
             name = item.get("Include", "")
             condition = _both(group_condition, _framework_condition(item.get("Condition")))
-            references.append((condition, name, version if name == f"{package}.TUnit" else item.get("Version", "")))
+            own = name == package or name.startswith(f"{package}.")
+            references.append((condition, name, version if own else item.get("Version", "")))
     return references
+
+
+def copied_properties(smoke_project: ET.Element) -> str:
+    """The lines of the generated project for the properties that it takes from the smoke project, without the ones under a
+    condition: that is about the smoke test, such as its native publish."""
+    groups = [group for group in smoke_project.findall("PropertyGroup") if not group.get("Condition")]
+    found = [(name, element.text or "") for name in COPIED_PROPERTIES for group in groups
+             for element in group.findall(name) if not element.get("Condition")]
+    return "".join(f"    <{name}>{escape(value)}</{name}>\n" for name, value in found)
 
 
 def _reference_groups(references: 'list[tuple[str | None, str, str]]') -> str:
@@ -308,13 +337,15 @@ def _reference_groups(references: 'list[tuple[str | None, str, str]]') -> str:
     return "\n".join(groups)
 
 
-def project(frameworks: str, references: 'list[tuple[str | None, str, str]]') -> str:
-    """The generated project file."""
-    return f"""<Project Sdk="Microsoft.NET.Sdk">
+def project(smoke_project: ET.Element, package: str, version: str, frameworks: str, framework: str) -> str:
+    """The generated project file for one test framework."""
+    preludes = "\n".join(f"""    <Compile Include="../../{name}" Condition="Exists('../../{name}')" />"""
+                         for name in (f"{PRELUDE}.cs", f"{PRELUDE}.{framework}.cs"))
+    return f"""<Project Sdk={quoteattr(smoke_project.get("Sdk", DEFAULT_SDK))}>
   <!-- Generated by readme_samples.py from the smoke test project; compiles the README samples. Not committed. -->
   <PropertyGroup>
     <TargetFrameworks>{";".join(frameworks.split())}</TargetFrameworks>
-    <AssemblyName>ReadmeSamples</AssemblyName>
+{copied_properties(smoke_project)}    <AssemblyName>ReadmeSamples</AssemblyName>
     <RootNamespace>ReadmeSamples</RootNamespace>
     <IsPackable>false</IsPackable>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -327,9 +358,9 @@ def project(frameworks: str, references: 'list[tuple[str | None, str, str]]') ->
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="*.g.cs" />
-    <Compile Include="../{PRELUDE}" Condition="Exists('../{PRELUDE}')" />
+{preludes}
   </ItemGroup>
-{_reference_groups(references)}
+{_reference_groups(package_references(smoke_project, package, version))}
 </Project>
 """
 
@@ -342,12 +373,8 @@ def readmes(root: str) -> list[str]:
     return found
 
 
-def write(root: str, package: str, version: str, frameworks: str) -> 'tuple[int, int]':
-    """Writes the project; returns the number of compiled samples and of opted-out blocks."""
-    smoke = os.path.join(root, "tests", f"{package}.TUnit.SmokeTest")
-    output = os.path.join(root, OUTPUT)
-    shutil.rmtree(output, ignore_errors=True)
-    os.makedirs(output)
+def all_samples(root: str) -> 'tuple[list[Sample], int]':
+    """The compiled samples of every README, and the number of opted-out blocks."""
     samples, skipped = [], 0
     for readme in readmes(root):
         path = os.path.abspath(os.path.join(root, readme))
@@ -355,30 +382,64 @@ def write(root: str, package: str, version: str, frameworks: str) -> 'tuple[int,
             found, opted_out = samples_of(readme, handle.read(), path.replace(os.sep, "/"))
         samples += found
         skipped += opted_out
-    files = {"Prelude.g.cs": "// <auto-generated/>\nnamespace ReadmeSamples\n{\npublic partial class Prelude\n{\n}\n}\n"}
-    for number, sample in enumerate(samples, 1):
-        files[f"Sample{number:03}.g.cs"] = render(sample, number)
-    references = package_references(os.path.join(smoke, f"{package}.TUnit.SmokeTest.csproj"), package, version)
-    files["ReadmeSamples.csproj"] = project(frameworks, references)
-    for name, text in files.items():
-        with open(os.path.join(output, name), "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(text)
-    shutil.copyfile(os.path.join(smoke, "NuGet.config"), os.path.join(output, "NuGet.config"))
-    return len(samples), skipped
+    return samples, skipped
+
+
+def smoke_tests(package: str, projects: str) -> dict[str, str]:
+    """The target frameworks of the smoke test of each test framework, from a line per project."""
+    tests = {}
+    for line in projects.splitlines():
+        name, _, frameworks = line.strip().partition(" ")
+        framework = name[len(package) + 1:-len(SMOKE_SUFFIX)]
+        if name != f"{package}.{framework}{SMOKE_SUFFIX}" or not framework or not frameworks:
+            raise ValueError(f"'{line}' is no smoke test project of {package} with its target frameworks")
+        tests[framework] = frameworks
+    if not tests:
+        raise ValueError("no smoke test project")
+    return tests
+
+
+def write(root: str, package: str, version: str, tests: dict[str, str]) -> 'tuple[dict[str, int], int]':
+    """Writes the projects; returns the number of samples that compile in each test framework, and of opted-out blocks."""
+    samples, skipped = all_samples(root)
+    output = os.path.join(root, OUTPUT)
+    shutil.rmtree(output, ignore_errors=True)
+    counts = {}
+    for framework, target_frameworks in tests.items():
+        name = f"{package}.{framework}{SMOKE_SUFFIX}"
+        smoke = os.path.join(root, "tests", name)
+        chosen = [sample for sample in samples if sample.compiles_in(framework, tests)]
+        counts[framework] = len(chosen)
+        files = {f"Sample{number:03}.g.cs": render(sample, number) for number, sample in enumerate(chosen, 1)}
+        files["Prelude.g.cs"] = "// <auto-generated/>\nnamespace ReadmeSamples\n{\npublic partial class Prelude\n{\n}\n}\n"
+        files["ReadmeSamples.csproj"] = project(ET.parse(os.path.join(smoke, f"{name}.csproj")).getroot(), package, version,
+                                                target_frameworks, framework)
+        folder = os.path.join(output, framework)
+        os.makedirs(folder)
+        for file_name, text in files.items():
+            with open(os.path.join(folder, file_name), "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(text)
+        # One for all: the smoke tests have the same one, a family template, and its relative paths count from tests/<folder>.
+        shutil.copyfile(os.path.join(smoke, "NuGet.config"), os.path.join(output, "NuGet.config"))
+    return counts, skipped
 
 
 def main(argv: list[str]) -> int:
     if len(argv) not in (4, 5):
-        print("usage: readme_samples.py <package> <version> <frameworks> [<repo root>]")
+        print("usage: readme_samples.py <package> <version> <projects> [<repo root>]")
         return 2
-    package, version, frameworks = argv[1], argv[2], argv[3]
-    root = argv[4] if len(argv) == 5 else "."
     try:
-        count, skipped = write(root, package, version, frameworks)
+        tests = smoke_tests(argv[1], argv[3])
+    except ValueError as error:
+        print(f"readme_samples.py: {error}")
+        return 2
+    try:
+        counts, skipped = write(argv[4] if len(argv) == 5 else ".", argv[1], argv[2], tests)
     except UnclosedFence as error:
         print(f"FAIL {error}")
         return UNCLOSED_FENCE_EXIT
-    print(f"{count} README sample(s) written to {OUTPUT}; {skipped} block(s) marked {OPT_OUT}")
+    written = ", ".join(f"{count} for {framework}" for framework, count in counts.items())
+    print(f"README samples written to {OUTPUT}: {written}; {skipped} block(s) marked {OPT_OUT}")
     return 0
 
 

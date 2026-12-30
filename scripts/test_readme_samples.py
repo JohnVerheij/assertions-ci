@@ -274,6 +274,12 @@ class ProjectTests(unittest.TestCase):
         with open(path, "w", encoding="utf-8") as handle:
             handle.write(text)
 
+    SMOKE = "Demo.TUnit.SmokeTest net10.0"
+
+    def smoke(self, xml, name="Demo.TUnit.SmokeTest"):
+        self.write(f"tests/{name}/{name}.csproj", xml)
+        return ET.fromstring(xml)
+
     def repository(self):
         self.write("README.md", "```csharp\nawait Run();\n```\n```csharp no-compile\nx\n```\n")
         self.write("src/Demo/README.md", "```csharp\npublic class T { }\n```\n")
@@ -283,15 +289,18 @@ class ProjectTests(unittest.TestCase):
         self.write("tests/Demo.TUnit.SmokeTest/NuGet.config", "<configuration />")
 
     def test_package_references_take_the_packed_version(self):
-        self.repository()
-        csproj = os.path.join(self.root, "tests", "Demo.TUnit.SmokeTest", "Demo.TUnit.SmokeTest.csproj")
-        self.assertEqual(rs.package_references(csproj, "Demo", "1.2.3"),
-                         [(None, "TUnit", "1.83.0"), (None, "Demo.TUnit", "1.2.3")])
+        smoke = ET.fromstring('<Project><ItemGroup><PackageReference Include="TUnit" Version="1.83.0" />'
+                              '<PackageReference Include="Demo" Version="$(SmokePackageVersion)" />'
+                              '<PackageReference Include="Demo.TUnit" Version="$(SmokePackageVersion)" />'
+                              '<PackageReference Include="DemoOther" Version="2.0.0" /></ItemGroup></Project>')
+        self.assertEqual(rs.package_references(smoke, "Demo", "1.2.3"),
+                         [(None, "TUnit", "1.83.0"), (None, "Demo", "1.2.3"), (None, "Demo.TUnit", "1.2.3"),
+                          (None, "DemoOther", "2.0.0")])
 
     def test_framework_conditions_kept_and_other_conditions_dropped(self):
         net10 = "'$(TargetFramework)' == 'net10.0'"
         net11 = "'$(TargetFramework)' == 'net11.0'"
-        self.write("tests/Demo.TUnit.SmokeTest/Demo.TUnit.SmokeTest.csproj", f'''<Project>
+        smoke = ET.fromstring(f'''<Project>
   <ItemGroup><PackageReference Include="TUnit" Version="1.83.0" /></ItemGroup>
   <ItemGroup Condition="{net10}"><PackageReference Include="Lib" Version="10.0.1" /></ItemGroup>
   <ItemGroup Condition="{net11}"><PackageReference Include="Lib" Version="11.0.0" /></ItemGroup>
@@ -300,11 +309,10 @@ class ProjectTests(unittest.TestCase):
     <PackageReference Include="Demo.TUnit" Version="$(SmokePackageVersion)" />
   </ItemGroup>
 </Project>''')
-        csproj = os.path.join(self.root, "tests", "Demo.TUnit.SmokeTest", "Demo.TUnit.SmokeTest.csproj")
-        references = rs.package_references(csproj, "Demo", "1.2.3")
+        references = rs.package_references(smoke, "Demo", "1.2.3")
         self.assertEqual(references, [(None, "TUnit", "1.83.0"), (net10, "Lib", "10.0.1"), (net11, "Lib", "11.0.0"),
                                       (net11, "Other", "2.0.0"), (None, "Demo.TUnit", "1.2.3")])
-        text = rs.project("net10.0 net11.0", references)
+        text = rs.project(smoke, "Demo", "1.2.3", "net10.0 net11.0", "TUnit")
         self.assertIn('  <ItemGroup>\n    <PackageReference Include="TUnit" Version="1.83.0" />\n'
                       '    <PackageReference Include="Demo.TUnit" Version="1.2.3" />\n  </ItemGroup>', text)
         self.assertIn(f'  <ItemGroup Condition="{net10}">\n    <PackageReference Include="Lib" Version="10.0.1" />\n'
@@ -316,33 +324,47 @@ class ProjectTests(unittest.TestCase):
     def test_group_and_item_framework_conditions_both_apply(self):
         net10 = "'$(TargetFramework)' == 'net10.0'"
         not11 = "'$(TargetFramework)' != 'net11.0'"
-        self.write("tests/Demo.TUnit.SmokeTest/Demo.TUnit.SmokeTest.csproj", f'''<Project>
+        smoke = ET.fromstring(f'''<Project>
   <ItemGroup Condition="{net10}"><PackageReference Include="Lib" Version="10.0.1" Condition="{not11}" /></ItemGroup>
 </Project>''')
-        csproj = os.path.join(self.root, "tests", "Demo.TUnit.SmokeTest", "Demo.TUnit.SmokeTest.csproj")
-        self.assertEqual(rs.package_references(csproj, "Demo", "1.2.3"), [(f"({net10}) and ({not11})", "Lib", "10.0.1")])
+        self.assertEqual(rs.package_references(smoke, "Demo", "1.2.3"), [(f"({net10}) and ({not11})", "Lib", "10.0.1")])
 
     def test_entities_in_values_are_quoted_again(self):
-        self.write("tests/Demo.TUnit.SmokeTest/Demo.TUnit.SmokeTest.csproj", '''<Project>
+        smoke = ET.fromstring('''<Project>
   <ItemGroup Condition="'$(TargetFramework)' == 'net10.0' and '$(X)' &lt; '2'">
     <PackageReference Include="A&amp;B" Version="[1.0,2.0)" />
   </ItemGroup>
 </Project>''')
-        csproj = os.path.join(self.root, "tests", "Demo.TUnit.SmokeTest", "Demo.TUnit.SmokeTest.csproj")
-        references = rs.package_references(csproj, "Demo", "1.2.3")
+        references = rs.package_references(smoke, "Demo", "1.2.3")
         self.assertEqual(references, [("'$(TargetFramework)' == 'net10.0' and '$(X)' < '2'", "A&B", "[1.0,2.0)")])
-        group = ET.fromstring(rs.project("net10.0", references)).find("ItemGroup[@Condition]")
+        group = ET.fromstring(rs.project(smoke, "Demo", "1.2.3", "net10.0", "TUnit")).find("ItemGroup[@Condition]")
         self.assertEqual(group.get("Condition"), "'$(TargetFramework)' == 'net10.0' and '$(X)' < '2'")
         self.assertEqual(group.find("PackageReference").attrib, {"Include": "A&B", "Version": "[1.0,2.0)"})
 
     def test_project_lists_frameworks_references_and_the_prelude(self):
-        text = rs.project("net10.0 net11.0", [(None, "TUnit", "1.83.0")])
+        smoke = ET.fromstring('<Project><ItemGroup><PackageReference Include="TUnit" Version="1.83.0" /></ItemGroup></Project>')
+        text = rs.project(smoke, "Demo", "1.2.3", "net10.0 net11.0", "TUnit")
+        self.assertTrue(text.startswith('<Project Sdk="Microsoft.NET.Sdk">\n'))
         self.assertIn("<Nullable>enable</Nullable>", text)
         self.assertIn("<WarningsAsErrors>$(WarningsAsErrors);nullable</WarningsAsErrors>", text)
         self.assertIn("<TargetFrameworks>net10.0;net11.0</TargetFrameworks>", text)
         self.assertIn('<PackageReference Include="TUnit" Version="1.83.0" />', text)
-        self.assertIn('<Compile Include="../ReadmeSamples.Prelude.cs" Condition="Exists(\'../ReadmeSamples.Prelude.cs\')"',
-                      text)
+        for name in ("ReadmeSamples.Prelude.cs", "ReadmeSamples.Prelude.TUnit.cs"):
+            self.assertIn(f"""<Compile Include="../../{name}" Condition="Exists('../../{name}')" />\n""", text)
+
+    def test_project_takes_what_makes_a_test_project_of_its_framework(self):
+        smoke = ET.fromstring('''<Project Sdk="MSTest.Sdk/4.5.3">
+  <PropertyGroup><AssemblyName>Smoke.Consumer</AssemblyName><OutputType>Exe</OutputType></PropertyGroup>
+  <PropertyGroup><EnableNUnitRunner>true</EnableNUnitRunner></PropertyGroup>
+  <PropertyGroup Condition="'$(PublishAot)' == 'true'"><EnableNUnitRunner>false</EnableNUnitRunner></PropertyGroup>
+  <PropertyGroup><OutputType Condition="'$(PublishAot)' == 'true'">Library</OutputType></PropertyGroup>
+</Project>''')
+        text = rs.project(smoke, "Demo", "1.2.3", "net10.0", "MSTest")
+        self.assertTrue(text.startswith('<Project Sdk="MSTest.Sdk/4.5.3">\n'))
+        self.assertIn("    <OutputType>Exe</OutputType>\n    <EnableNUnitRunner>true</EnableNUnitRunner>\n"
+                      "    <AssemblyName>ReadmeSamples</AssemblyName>\n", text)
+        self.assertEqual(text.count("OutputType"), 2)
+        self.assertEqual(text.count("EnableNUnitRunner"), 2)
 
     def test_readmes_are_the_root_and_the_package_readmes(self):
         self.repository()
@@ -354,20 +376,57 @@ class ProjectTests(unittest.TestCase):
     def test_write_creates_the_project(self):
         self.repository()
         self.write("tests/.readme-samples/Stale.g.cs", "old")
-        self.assertEqual(rs.write(self.root, "Demo", "1.2.3", "net10.0"), (2, 1))
+        self.assertEqual(rs.write(self.root, "Demo", "1.2.3", {"TUnit": "net10.0"}), ({"TUnit": 2}, 1))
         output = os.path.join(self.root, "tests", ".readme-samples")
-        self.assertEqual(sorted(os.listdir(output)), ["NuGet.config", "Prelude.g.cs", "ReadmeSamples.csproj",
-                                                      "Sample001.g.cs", "Sample002.g.cs"])
-        with open(os.path.join(output, "Sample001.g.cs"), encoding="utf-8") as handle:
+        self.assertEqual(sorted(os.listdir(output)), ["NuGet.config", "TUnit"])
+        self.assertEqual(sorted(os.listdir(os.path.join(output, "TUnit"))),
+                         ["Prelude.g.cs", "ReadmeSamples.csproj", "Sample001.g.cs", "Sample002.g.cs"])
+        with open(os.path.join(output, "TUnit", "Sample001.g.cs"), encoding="utf-8") as handle:
             source = os.path.abspath(os.path.join(self.root, "README.md")).replace(os.sep, "/")
             self.assertIn(f'#line 2 "{source}"', handle.read())
+
+    def test_a_sample_that_names_test_frameworks_compiles_in_those_only(self):
+        self.repository()
+        for name in ("Demo.NUnit.SmokeTest", "Demo.Xunit.Aot.SmokeTest"):
+            self.smoke("<Project />", name)
+            self.write(f"tests/{name}/NuGet.config", "<configuration />")
+        self.write("README.md", "```csharp\nEvery();\n```\n```csharp nunit\nOne();\n```\n```cs Xunit.Aot title NUnit\nTwo();\n```\n"
+                                "```csharp Xunit\nUnknown();\n```\n```csharp NUnit no-compile\nx\n```\n")
+        tests = {"TUnit": "net10.0", "NUnit": "net11.0", "Xunit.Aot": "net10.0"}
+        self.assertEqual(rs.write(self.root, "Demo", "1.2.3", tests), ({"TUnit": 3, "NUnit": 5, "Xunit.Aot": 4}, 1))
+
+        def text_of(framework):
+            folder = os.path.join(self.root, "tests", ".readme-samples", framework)
+            text = ""
+            for file_name in sorted(os.listdir(folder)):
+                with open(os.path.join(folder, file_name), encoding="utf-8") as handle:
+                    text += handle.read()
+            return text
+
+        for framework, calls in (("TUnit", "Every Unknown"), ("NUnit", "Every One Two Unknown"), ("Xunit.Aot", "Every Two Unknown")):
+            text = text_of(framework)
+            for call in ("Every", "One", "Two", "Unknown"):
+                self.assertEqual(f"{call}();" in text, call in calls.split(), f"{call} in {framework}")
+        self.assertIn("<TargetFrameworks>net11.0</TargetFrameworks>", text_of("NUnit"))
+        self.assertIn("ReadmeSamples.Prelude.Xunit.Aot.cs", text_of("Xunit.Aot"))
+
+    def test_smoke_tests_reads_a_line_per_project(self):
+        self.assertEqual(rs.smoke_tests("Demo", "Demo.TUnit.SmokeTest net10.0 net11.0\nDemo.Xunit.Aot.SmokeTest net11.0\n"),
+                         {"TUnit": "net10.0 net11.0", "Xunit.Aot": "net11.0"})
+
+    def test_smoke_tests_rejects_anything_else(self):
+        for projects in ("", "net10.0;net11.0", "Demo.TUnit.SmokeTest", "Demo.SmokeTest net10.0", "Other.TUnit.SmokeTest net10.0",
+                         "Demo.TUnit.Tests net10.0"):
+            with self.subTest(projects), self.assertRaises(ValueError):
+                rs.smoke_tests("Demo", projects)
 
     def test_main_prints_the_counts(self):
         self.repository()
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            self.assertEqual(rs.main(["readme_samples.py", "Demo", "1.2.3", "net10.0", self.root]), 0)
-        self.assertIn("2 README sample(s) written", out.getvalue())
+            self.assertEqual(rs.main(["readme_samples.py", "Demo", "1.2.3", self.SMOKE, self.root]), 0)
+        self.assertIn("README samples written to ", out.getvalue())
+        self.assertIn(": 2 for TUnit; ", out.getvalue())
         self.assertIn("1 block(s) marked no-compile", out.getvalue())
 
     def test_main_defaults_to_the_current_directory(self):
@@ -376,7 +435,7 @@ class ProjectTests(unittest.TestCase):
         os.chdir(self.root)
         try:
             with contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(rs.main(["readme_samples.py", "Demo", "1.2.3", "net10.0"]), 0)
+                self.assertEqual(rs.main(["readme_samples.py", "Demo", "1.2.3", self.SMOKE]), 0)
         finally:
             os.chdir(cwd)
 
@@ -386,16 +445,17 @@ class ProjectTests(unittest.TestCase):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             # A distinct code, which the workflow fails on in report mode as well as in enforce mode.
-            self.assertEqual(rs.main(["readme_samples.py", "Demo", "1.2.3", "net10.0", self.root]), 3)
+            self.assertEqual(rs.main(["readme_samples.py", "Demo", "1.2.3", self.SMOKE, self.root]), 3)
         self.assertTrue(out.getvalue().startswith("FAIL src/Demo/README.md:3: this code block is never closed"))
 
     def test_main_with_wrong_arguments_prints_usage(self):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(rs.main(["readme_samples.py", "Demo"]), 2)
+            self.assertEqual(rs.main(["readme_samples.py", "Demo", "1.2.3", "net10.0", self.root]), 2)
 
     def test_runs_as_a_program(self):
         self.repository()
-        with mock.patch.object(sys, "argv", ["readme_samples.py", "Demo", "1.2.3", "net10.0", self.root]), \
+        with mock.patch.object(sys, "argv", ["readme_samples.py", "Demo", "1.2.3", self.SMOKE, self.root]), \
                 contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as raised:
             runpy.run_path(rs.__file__, run_name="__main__")
         self.assertEqual(raised.exception.code, 0)

@@ -69,6 +69,30 @@
       "groupName": "TUnit"
     },
     {
+      "description": "Group the packages of MSTest into a single PR, with the version literals in the READMEs: they release together, and the minimum of an MSTest package must match its README.",
+      "matchPackageNames": [
+        "MSTest",
+        "MSTest.*"
+      ],
+      "groupName": "MSTest"
+    },
+    {
+      "description": "Group NUnit and NUnitLite into a single PR, with the version literals in the READMEs: NUnitLite needs exactly the NUnit of its own version. The adapter and the analyzers have their own versions and stay separate.",
+      "matchPackageNames": [
+        "NUnit",
+        "NUnitLite"
+      ],
+      "groupName": "NUnit"
+    },
+    {
+      "description": "Group the packages of xUnit.net v3 into a single PR, with the version literals in the READMEs. xunit.analyzers has its own versions and stays separate.",
+      "matchPackageNames": [
+        "xunit.v3",
+        "xunit.v3.*"
+      ],
+      "groupName": "xUnit.net v3"
+    },
+    {
       "description": "Auto-merge non-major updates (patch, minor, digest, pin, pinDigest, lockFileMaintenance) once CI passes (requires 'Allow auto-merge' to be enabled on the repo). Major bumps stay manual. Digest is included because Renovate tracks SHA-pinned GitHub Actions as updateType 'digest' (not a semver category).",
       "matchUpdateTypes": [
         "minor",
@@ -137,6 +161,46 @@
         "label: TUnit version[\\s\\S]*?placeholder: \"(?<currentValue>\\d+\\.\\d+\\.\\d+)\""
       ],
       "depNameTemplate": "TUnit",
+      "datasourceTemplate": "nuget",
+      "versioningTemplate": "semver"
+    },
+    {
+      "customType": "regex",
+      "description": "The MSTest version in the Requirements lines and the project examples (MSTest.Sdk) of the READMEs, in the PR that bumps the central MSTest packages.",
+      "managerFilePatterns": [
+        "/(^|/)README\\.md$/"
+      ],
+      "matchStrings": [
+        "MSTest (?<currentValue>\\d+\\.\\d+\\.\\d+) or later",
+        "Sdk=\"MSTest\\.Sdk/(?<currentValue>\\d+\\.\\d+\\.\\d+)\""
+      ],
+      "depNameTemplate": "MSTest.TestFramework",
+      "datasourceTemplate": "nuget",
+      "versioningTemplate": "semver"
+    },
+    {
+      "customType": "regex",
+      "description": "The NUnit version in the Requirements lines of the READMEs, in the PR that bumps the central NUnit package.",
+      "managerFilePatterns": [
+        "/(^|/)README\\.md$/"
+      ],
+      "matchStrings": [
+        "NUnit (?<currentValue>\\d+\\.\\d+\\.\\d+) or later"
+      ],
+      "depNameTemplate": "NUnit",
+      "datasourceTemplate": "nuget",
+      "versioningTemplate": "semver"
+    },
+    {
+      "customType": "regex",
+      "description": "The xUnit.net v3 version in the Requirements lines of the READMEs, in the PR that bumps the central xUnit.net v3 packages.",
+      "managerFilePatterns": [
+        "/(^|/)README\\.md$/"
+      ],
+      "matchStrings": [
+        "xUnit\\.net v3 (?<currentValue>\\d+\\.\\d+\\.\\d+) or later"
+      ],
+      "depNameTemplate": "xunit.v3",
       "datasourceTemplate": "nuget",
       "versioningTemplate": "semver"
     }

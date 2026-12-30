@@ -236,6 +236,16 @@ class TagTests(_Base):
     def test_valid_adapter_tags(self):
         self.assertEqual(self.csproj(self.ADAPTER, "tunit;assertions;testing;logging;dotnet;aot"), [])
 
+    def test_adapters_of_other_test_frameworks(self):
+        for name, tag in (("MSTest", "mstest"), ("NUnit", "nunit"), ("Xunit", "xunit"), ("Xunit.Aot", "xunit")):
+            with self.subTest(name):
+                self.assertEqual(self.csproj(f"Foo.{name}.csproj", f"{tag};assertions;testing;dotnet;aot"), [])
+                self.assertTrue(_matches(self.csproj(f"Foo.{name}.csproj", "assertions;testing;dotnet;aot"),
+                                         f"must start with '{tag};assertions;testing'"))
+
+    def test_a_core_can_name_other_test_frameworks(self):
+        self.assertEqual(self.csproj(self.CORE, "assertions;testing;mstest;nunit;xunit;dotnet;aot"), [])
+
     def test_valid_core_tags(self):
         self.assertEqual(self.csproj(self.CORE, "assertions;testing;logging;dotnet;aot"), [])
 
@@ -604,6 +614,73 @@ class WorkflowInputTests(_Base):
                          [".github/workflows/ci.yml: no call of package-ci.yml, while release.yml has one"])
 
 
+class LayoutTests(_Base):
+    """The inputs of package-ci.yml that say what the repository has, against its projects."""
+
+    def repo(self, inputs="", projects=("src/DemoAssertions", "src/DemoAssertions.TUnit", "tests/DemoAssertions.TUnit.SmokeTest")):
+        for project in projects:
+            _write(self.dir, f"{project}/{project.partition('/')[2]}.csproj", "<Project />")
+        _write(self.dir, ".github/workflows/ci.yml",
+               f"jobs:\n  ci:\n    uses: JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@{'a' * 40} # v1.2.3\n"
+               f"    with:\n      package: DemoAssertions\n{inputs}")
+        return fl.lint_layout(self.dir, "DemoAssertions")
+
+    MORE = ("src/DemoAssertions", "src/DemoAssertions.MSTest", "src/DemoAssertions.Xunit.Aot", "tests/DemoAssertions.NUnit.SmokeTest")
+
+    def test_the_defaults_are_a_core_and_a_tunit_adapter(self):
+        self.assertEqual(self.repo(), [])
+        self.assertEqual(self.repo("      has-core: true\n      adapters: TUnit\n      test-frameworks: ''\n"), [])
+
+    def test_other_test_frameworks_are_named(self):
+        self.assertEqual(self.repo("      adapters: Xunit.Aot MSTest\n      test-frameworks: NUnit\n", self.MORE), [])
+        self.assertEqual(self.repo("      adapters: |\n        MSTest\n        Xunit.Aot\n      test-frameworks: NUnit\n", self.MORE), [])
+
+    def test_a_project_without_its_input_is_flagged(self):
+        self.assertEqual(self.repo(projects=self.MORE), [
+            ".github/workflows/ci.yml: input adapters of package-ci.yml is TUnit (the default), "
+            "for the projects in src and tests it is MSTest Xunit.Aot",
+            ".github/workflows/ci.yml: input test-frameworks of package-ci.yml is empty (the default), "
+            "for the projects in src and tests it is NUnit"])
+
+    def test_an_input_without_its_project_is_flagged(self):
+        self.assertEqual(self.repo("      adapters: TUnit NUnit\n      has-core: false\n"), [
+            ".github/workflows/ci.yml: input has-core of package-ci.yml is false, for the projects in src and tests it is true",
+            ".github/workflows/ci.yml: input adapters of package-ci.yml is NUnit TUnit, for the projects in src and tests it is TUnit"])
+
+    def test_what_another_check_reports_is_not_flagged(self):
+        self.assertEqual(self.repo("      adapters: ${{ vars.ADAPTERS }}\n"), [])
+        self.assertEqual(self.repo("      adapters: {}\n"), [])
+        _write(self.dir, ".github/workflows/ci.yml", "jobs: {}\n")
+        self.assertEqual(fl.lint_layout(self.dir, "DemoAssertions"), [])
+
+    def publish(self, step, projects=MORE):
+        """The issues of a release.yml with this step, in a repository whose ci.yml is right for MORE."""
+        _write(self.dir, ".github/workflows/release.yml", f"jobs:\n  publish:\n    steps:\n{step}")
+        return self.repo("      adapters: MSTest Xunit.Aot\n      test-frameworks: NUnit\n", projects)
+
+    USES = f"uses: JohnVerheij/assertions-ci/.github/actions/package-publish@{'a' * 40} # v1.2.3\n"
+    WITH = "        with:\n          package: DemoAssertions\n          version: ${{ needs.build.outputs.version }}\n"
+
+    def test_the_publish_step_names_the_same_adapters(self):
+        named = self.WITH + "          adapters: MSTest Xunit.Aot\n"
+        self.assertEqual(self.publish(f"      - name: Publish\n        {self.USES}{named}"), [])
+        self.assertEqual(self.publish(f"      - {self.USES}{named}      - run: echo adapters\n"), [])
+
+    def test_a_publish_step_without_the_adapters_is_flagged(self):
+        issue = (".github/workflows/release.yml: input adapters of package-publish is TUnit (the default), "
+                 "for the projects in src and tests it is MSTest Xunit.Aot")
+        self.assertEqual(self.publish(f"      - name: Publish\n        {self.USES}{self.WITH}"), [issue])
+        self.assertEqual(self.publish(f"      - name: Publish\n        {self.USES}      - name: Next\n{self.WITH}"), [issue])
+
+    def test_a_publish_step_for_another_core_is_flagged(self):
+        self.assertEqual(self.publish(f"      - {self.USES}{self.WITH}          adapters: MSTest Xunit.Aot\n          has-core: 'false'\n"), [
+            ".github/workflows/release.yml: input has-core of package-publish is false, for the projects in src and tests it is true"])
+
+    def test_a_publish_step_that_cannot_be_read_is_flagged(self):
+        self.assertEqual(self.publish(f"      - {self.USES}        with:\n          adapters: {{}}\n"), [
+            f".github/workflows/release.yml: {fl.UNREADABLE_PUBLISH}"])
+
+
 class SpellingTests(_Base):
     def test_prose_british_spelling_flagged(self):
         issues = fl.british_spellings("The behaviour is documented.", "README.md")
@@ -732,12 +809,56 @@ class ReadmeFactsTests(_Base):
     def test_conforming_repo_has_no_issues(self):
         self.assertEqual(self.repo(), [])
 
-    def test_adapter_package_found(self):
+    def test_package_found(self):
         self.repo()
-        self.assertEqual(fl.adapter_package(self.dir), "GrpcAssertions")
+        self.assertEqual(fl.package_of(self.dir), "GrpcAssertions")
 
-    def test_adapter_package_absent(self):
-        self.assertIsNone(fl.adapter_package(self.dir))
+    def test_package_absent(self):
+        self.assertIsNone(fl.package_of(self.dir))
+
+    def test_a_package_that_does_not_pack_has_nothing_to_compare(self):
+        project = "<Project><PropertyGroup><IsPackable>false</IsPackable><Version>1.0.0</Version></PropertyGroup></Project>"
+        self.assertEqual(self.repo(csproj=project, root_readme="No floor."), [])
+        self.assertEqual(fl.lint_frameworks(self.dir, "GrpcAssertions"), [])
+
+    CENTRAL = """<Project><ItemGroup>
+  <PackageVersion Include="TUnit" Version="1.96.0" />
+  <PackageVersion Include="NUnit" Version="5.1.0" />
+  <PackageVersion Include="xunit.v3.extensibility.core" Version="4.0.4" />
+  <PackageVersion Include="xunit.v3.extensibility.core.aot" Version="4.0.4" />
+</ItemGroup></Project>"""
+
+    def core_repo(self, root_readme, **adapter_readmes):
+        _write(self.dir, "Directory.Packages.props", self.CENTRAL)
+        _write(self.dir, "README.md", root_readme)
+        _write(self.dir, "src/CoreAssertions/CoreAssertions.csproj", "<Project />")
+        for name, readme in adapter_readmes.items():
+            name = "CoreAssertions." + name.replace("_", ".")
+            _write(self.dir, f"src/{name}/{name}.csproj", "<Project />")
+            _write(self.dir, f"src/{name}/README.md", readme)
+        return fl.lint_readme_facts(self.dir, "CoreAssertions")
+
+    def test_the_minimum_of_every_test_framework_is_checked(self):
+        xunit = "xUnit.net v3 4.0.4 or later"
+        good = f"NUnit 5.1.0 or later\n{xunit}\n"
+        self.assertEqual(self.core_repo(good, NUnit="NUnit 5.1.0 or later", Xunit=xunit, Xunit_Aot=xunit), [])
+        self.assertEqual(self.core_repo("NUnit 5.0.0 or later", NUnit="No floor.", Xunit=xunit, Xunit_Aot="xUnit.net v3 4.0.3 or later"), [
+            "README.md: NUnit minimum 5.0.0 differs from the central NUnit version 5.1.0",
+            "src/CoreAssertions.NUnit/README.md: no 'NUnit X.Y.Z or later' line (the NUnit minimum)",
+            "README.md: no 'xUnit.net v3 X.Y.Z or later' line (the xUnit.net v3 minimum)",
+            "src/CoreAssertions.Xunit.Aot/README.md: xUnit.net v3 minimum 4.0.3 differs from the central xUnit.net v3 version 4.0.4"])
+
+    def test_a_project_example_has_the_sdk_of_the_minimum(self):
+        self.CENTRAL = '<Project><ItemGroup><PackageVersion Include="MSTest.TestFramework" Version="4.5.3" /></ItemGroup></Project>'
+        example = 'MSTest 4.5.3 or later\n```xml\n<Project Sdk="MSTest.Sdk/%s">\n</Project>\n```\n'
+        self.assertEqual(self.core_repo(example % "4.5.3", MSTest=example % "4.5.3"), [])
+        self.assertEqual(self.core_repo(example % "4.5.3", MSTest=example % "4.5.2"), [
+            "src/CoreAssertions.MSTest/README.md: MSTest.Sdk 4.5.2 differs from the central MSTest version 4.5.3"])
+
+    def test_a_test_framework_without_a_package_is_checked_where_it_is_named(self):
+        self.assertEqual(self.core_repo("TUnit 1.90.0 or later"),
+                         ["README.md: TUnit minimum 1.90.0 differs from the central TUnit version 1.96.0"])
+        self.assertEqual(self.core_repo("Tests with TUnit."), [])
 
     def test_floor_mismatch_flagged(self):
         issues = self.repo(root_readme="TUnit 1.81.10 or later")
@@ -839,7 +960,21 @@ class FrameworkTests(_Base):
     def test_project_with_other_frameworks_flagged(self):
         _write(self.dir, "tests/GrpcAssertions.Tests/GrpcAssertions.Tests.csproj", FRAMEWORKS_CSPROJ.format("net10.0"))
         self.assertEqual(self.repo(), ["tests/GrpcAssertions.Tests/GrpcAssertions.Tests.csproj: target frameworks "
-                                       "net10.0 differ from the adapter's net10.0;net11.0"])
+                                       "net10.0 differ from net10.0;net11.0 of "
+                                       "src/GrpcAssertions.TUnit/GrpcAssertions.TUnit.csproj"])
+
+    def test_without_a_tunit_adapter_the_core_and_every_adapter_count(self):
+        for name in ("CoreAssertions", "CoreAssertions.MSTest", "CoreAssertions.NUnit"):
+            _write(self.dir, f"src/{name}/{name}.csproj", FRAMEWORKS_CSPROJ.format("net10.0;net11.0"))
+        good = NET_BADGE.format("10.0%20%7C%2011.0") + "\n**Requirements:** .NET 10 or .NET 11."
+        for name in ("README.md", "src/CoreAssertions.MSTest/README.md"):
+            _write(self.dir, name, good)
+        _write(self.dir, "src/CoreAssertions/README.md", "No badge.")
+        _write(self.dir, "src/CoreAssertions.NUnit/README.md", "No badge.")
+        _write(self.dir, "tests/A/A.csproj", FRAMEWORKS_CSPROJ.format("net10.0"))
+        self.assertEqual(fl.lint_frameworks(self.dir, "CoreAssertions"), [
+            "tests/A/A.csproj: target frameworks net10.0 differ from net10.0;net11.0 of src/CoreAssertions/CoreAssertions.csproj",
+            "src/CoreAssertions.NUnit/README.md: no .NET badge (img.shields.io/badge/.NET-...) naming 10.0 | 11.0"])
 
     def roslyn(self, body: str) -> list[str]:
         """Lint a repository with one more project, src/A/A.csproj, that targets netstandard2.0 and has the given body
@@ -849,7 +984,8 @@ class FrameworkTests(_Base):
                + "</Project>")
         return self.repo()
 
-    ORDINARY = ["src/A/A.csproj: target frameworks netstandard2.0 differ from the adapter's net10.0;net11.0"]
+    ORDINARY = ["src/A/A.csproj: target frameworks netstandard2.0 differ from net10.0;net11.0 of "
+                "src/GrpcAssertions.TUnit/GrpcAssertions.TUnit.csproj"]
 
     def test_roslyn_component_targets_netstandard20(self):
         self.assertEqual(self.roslyn("<PropertyGroup><IsRoslynComponent>true</IsRoslynComponent></PropertyGroup>"), [])

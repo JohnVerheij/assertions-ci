@@ -15,8 +15,11 @@ import family_lint
 import family_sync as fs
 
 PIN = "0123456789abcdef0123456789abcdef01234567 # v9.9.9"
-SMOKE_CONFIG = "tests/{{Package}}.TUnit.SmokeTest/NuGet.config"
-DEMO_SMOKE_CONFIG = "tests/DemoAssertions.TUnit.SmokeTest/NuGet.config"
+SMOKE_CONFIG = "tests/{{Smoke}}/NuGet.config"
+DEMO_SMOKE = "DemoAssertions.TUnit.SmokeTest"
+DEMO_SMOKE_CONFIG = f"tests/{DEMO_SMOKE}/NuGet.config"
+ADAPTER = ["DemoAssertions.TUnit"]
+BOTH = ["DemoAssertions", "DemoAssertions.TUnit"]
 CI = f"jobs:\n  ci:\n    uses: JohnVerheij/assertions-ci/.github/workflows/package-ci.yml@{PIN}\n"
 TOOLS = {"version": 1, "isRoot": True, "tools": {tool: {"version": "1.0.0", "commands": [tool]}
                                                   for tool in fs.REQUIRED_TOOLS}}
@@ -51,8 +54,8 @@ class _Repo(unittest.TestCase):
         _write(self.root, ".github/workflows/ci.yml", CI)
         _write(self.root, ".config/dotnet-tools.json", json.dumps(TOOLS))
         for rel in fs.template_files():
-            text = fs.render(_template(rel), "DemoAssertions", True, PIN)
-            _write(self.root, fs.render_path(rel, "DemoAssertions"), text)
+            text = fs.render(_template(rel), "DemoAssertions", BOTH, PIN, DEMO_SMOKE)
+            _write(self.root, fs.render_path(rel, DEMO_SMOKE), text)
 
     def check(self):
         return fs.check(self.root, "DemoAssertions")
@@ -65,9 +68,16 @@ class TemplateTests(unittest.TestCase):
                     SMOKE_CONFIG):
             self.assertIn(rel, files)
 
-    def test_template_paths_have_only_the_package_placeholder(self):
+    def test_template_paths_have_only_the_smoke_test_placeholder(self):
         for rel in fs.template_files():
-            self.assertNotIn("{{", fs.render_path(rel, "DemoAssertions"), rel)
+            self.assertNotIn("{{", fs.render_path(rel, DEMO_SMOKE), rel)
+
+    def test_no_placeholder_is_left(self):
+        for rel in fs.template_files():
+            for shipped in (ADAPTER, BOTH):
+                text = fs.render(_template(rel), "DemoAssertions", shipped, PIN, DEMO_SMOKE)
+                # ${{ ... }} is an expression of GitHub Actions.
+                self.assertNotIn("{{", text.replace("${{", ""), rel)
 
     def test_xml_templates_are_well_formed_with_and_without_a_core(self):
         # An XML comment must not contain two hyphens in a row, so a command line option such as --force-evaluate
@@ -75,18 +85,23 @@ class TemplateTests(unittest.TestCase):
         xml = [rel for rel in fs.template_files() if rel.endswith((".config", ".props", ".targets", ".xml"))]
         self.assertIn(SMOKE_CONFIG, xml)
         for rel in xml:
-            for core in (True, False):
-                ET.fromstring(fs.render(_template(rel), "DemoAssertions", core, PIN).encode("utf-8"))
+            for shipped in (ADAPTER, BOTH):
+                ET.fromstring(fs.render(_template(rel), "DemoAssertions", shipped, PIN, DEMO_SMOKE).encode("utf-8"))
+
+    def test_docfx_is_json_that_names_every_package(self):
+        for shipped in (ADAPTER, BOTH, ["DemoAssertions", "DemoAssertions.MSTest", "DemoAssertions.NUnit"]):
+            docfx = json.loads(fs.render(_template("docs/docfx.json"), "DemoAssertions", shipped, PIN))
+            self.assertEqual(docfx["metadata"][0]["src"][0]["files"], [f"src/{name}/{name}.csproj" for name in shipped])
 
     def test_smoke_config_maps_the_core_package_only_with_a_core(self):
-        with_core = fs.render(_template(SMOKE_CONFIG), "DemoAssertions", True, PIN)
-        without_core = fs.render(_template(SMOKE_CONFIG), "DemoAssertions", False, PIN)
+        with_core = fs.render(_template(SMOKE_CONFIG), "DemoAssertions", BOTH, PIN, DEMO_SMOKE)
+        without_core = fs.render(_template(SMOKE_CONFIG), "DemoAssertions", ADAPTER, PIN, DEMO_SMOKE)
         self.assertIn('<package pattern="DemoAssertions" />', with_core)
         self.assertNotIn('<package pattern="DemoAssertions" />', without_core)
         self.assertIn('<package pattern="DemoAssertions.TUnit" />', without_core)
 
     def test_smoke_config_packs_with_a_version_that_no_release_has(self):
-        text = fs.render(_template(SMOKE_CONFIG), "DemoAssertions", True, PIN)
+        text = fs.render(_template(SMOKE_CONFIG), "DemoAssertions", BOTH, PIN, DEMO_SMOKE)
         self.assertIn("VERSION=99.0.0-local.$(date +%Y%m%d%H%M%S)", text)
         self.assertIn("-p:Version=$VERSION", text)
         self.assertIn("-p:SmokePackageVersion=$VERSION", text)
@@ -116,29 +131,32 @@ class TemplateTests(unittest.TestCase):
 
 
 class RenderTests(unittest.TestCase):
-    def test_package_placeholder_filled_in_a_path(self):
-        self.assertEqual(fs.render_path(SMOKE_CONFIG, "LogAssertions"),
+    def test_smoke_test_placeholder_filled_in_a_path(self):
+        self.assertEqual(fs.render_path(SMOKE_CONFIG, "LogAssertions.TUnit.SmokeTest"),
                          "tests/LogAssertions.TUnit.SmokeTest/NuGet.config")
 
     def test_path_without_a_placeholder_unchanged(self):
-        self.assertEqual(fs.render_path("docs/docfx.json", "LogAssertions"), "docs/docfx.json")
+        self.assertEqual(fs.render_path("docs/docfx.json", ""), "docs/docfx.json")
 
     def test_placeholders_filled(self):
-        text = fs.render("{{Package}} at https://{{domain}}/ uses @{{assertions-ci}}", "LogAssertions", True, PIN)
+        text = fs.render("{{Package}} at https://{{domain}}/ uses @{{assertions-ci}}", "LogAssertions", ["LogAssertions"], PIN)
         self.assertEqual(text, f"LogAssertions at https://logassertions.dev/ uses @{PIN}")
 
-    def test_core_line_kept_with_a_core(self):
-        self.assertEqual(fs.render("a\n{{core}}b\nc", "X", True, None), "a\nb\nc")
+    def test_packages_line_written_for_each_package(self):
+        text = "a\n{{packages}}  {{package}} of {{Package}}{{comma}}\nc"
+        self.assertEqual(fs.render(text, "X", ["X", "X.TUnit"], None), "a\n  X of X,\n  X.TUnit of X\nc")
+        self.assertEqual(fs.render(text, "X", ["X.TUnit"], None), "a\n  X.TUnit of X\nc")
 
-    def test_core_line_dropped_without_a_core(self):
-        self.assertEqual(fs.render("a\n{{core}}b\nc", "X", False, None), "a\nc")
+    def test_repository_is_named_after_the_tunit_adapter_when_there_is_one(self):
+        self.assertEqual(fs.render("{{repository}}", "X", ["X", "X.TUnit"], None), "X.TUnit")
+        self.assertEqual(fs.render("{{repository}}", "X", ["X", "X.NUnit"], None), "X")
 
     def test_missing_pin_raises(self):
         with self.assertRaises(ValueError):
-            fs.render("uses: x@{{assertions-ci}}", "X", True, None)
+            fs.render("uses: x@{{assertions-ci}}", "X", ["X"], None)
 
     def test_text_without_pin_placeholder_needs_no_pin(self):
-        self.assertEqual(fs.render("plain", "X", True, None), "plain")
+        self.assertEqual(fs.render("plain", "X", ["X"], None), "plain")
 
 
 class PinTests(unittest.TestCase):
@@ -173,10 +191,28 @@ class RepositoryInfoTests(_Repo):
         with tempfile.TemporaryDirectory() as empty:
             self.assertIsNone(fs.package_name(empty))
 
-    def test_core_detected(self):
-        self.assertTrue(fs.has_core(self.root, "DemoAssertions"))
+    def test_package_name_without_a_tunit_adapter_is_that_of_the_core(self):
+        os.remove(os.path.join(self.root, "src", "DemoAssertions.TUnit", "DemoAssertions.TUnit.csproj"))
+        _write(self.root, "src/DemoAssertions.Analyzers/DemoAssertions.Analyzers.csproj", "<Project />")
+        self.assertEqual(fs.package_name(self.root), "DemoAssertions")
+
+    def test_packages_are_the_projects_that_pack(self):
+        self.assertEqual(fs.packages(self.root, "DemoAssertions"), BOTH)
+        _write(self.root, "src/DemoAssertions.NUnit/DemoAssertions.NUnit.csproj", "<Project />")
+        _write(self.root, "src/DemoAssertions.Analyzers/DemoAssertions.Analyzers.csproj",
+               "<Project><PropertyGroup><IsPackable> False </IsPackable></PropertyGroup></Project>")
+        _write(self.root, "src/DemoAssertions.TUnit/Other.csproj", "<Project />")
+        _write(self.root, "src/Tool/Tool.csproj", "<Project />")
+        self.assertEqual(fs.packages(self.root, "DemoAssertions"),
+                         ["DemoAssertions", "DemoAssertions.NUnit", "DemoAssertions.TUnit"])
         os.remove(os.path.join(self.root, "src", "DemoAssertions", "DemoAssertions.csproj"))
-        self.assertFalse(fs.has_core(self.root, "DemoAssertions"))
+        self.assertEqual(fs.packages(self.root, "DemoAssertions"), ["DemoAssertions.NUnit", "DemoAssertions.TUnit"])
+
+    def test_smoke_tests_are_those_there_and_one_per_adapter(self):
+        self.assertEqual(fs.smoke_tests(self.root, "DemoAssertions"), [DEMO_SMOKE])
+        for name in ("DemoAssertions.NUnit.SmokeTest", "DemoAssertions.NUnit.Tests"):
+            _write(self.root, f"tests/{name}/{name}.csproj", "<Project />")
+        self.assertEqual(fs.smoke_tests(self.root, "DemoAssertions"), ["DemoAssertions.NUnit.SmokeTest", DEMO_SMOKE])
 
     def test_pin_read_from_ci_yml(self):
         self.assertEqual(fs.assertions_ci_pin(self.root), PIN)
@@ -219,10 +255,18 @@ class CheckTests(_Repo):
 
     def test_smoke_config_without_a_core_matches(self):
         os.remove(os.path.join(self.root, "src", "DemoAssertions", "DemoAssertions.csproj"))
-        _write(self.root, DEMO_SMOKE_CONFIG, fs.render(_template(SMOKE_CONFIG), "DemoAssertions", False, PIN))
-        docfx = fs.render(_template("docs/docfx.json"), "DemoAssertions", False, PIN)
-        _write(self.root, "docs/docfx.json", docfx)
+        _write(self.root, DEMO_SMOKE_CONFIG,
+               fs.render(_template(SMOKE_CONFIG), "DemoAssertions", ADAPTER, PIN, DEMO_SMOKE))
+        _write(self.root, "docs/docfx.json", fs.render(_template("docs/docfx.json"), "DemoAssertions", ADAPTER, PIN))
         self.assertEqual(self.check(), [])
+
+    def test_every_smoke_test_has_its_own_config(self):
+        name = "DemoAssertions.NUnit.SmokeTest"
+        _write(self.root, f"tests/{name}/{name}.csproj", "<Project />")
+        self.assertEqual(self.check(), [f"tests/{name}/NuGet.config: missing (family template)"])
+        fs.write(self.root, "DemoAssertions")
+        self.assertEqual(self.check(), [])
+        self.assertIn(f"cd tests/{name}\n", _read(self.root, f"tests/{name}/NuGet.config"))
 
     def test_changed_file_reported_with_line(self):
         _write(self.root, ".gitignore", _read(self.root, ".gitignore").replace("bld/", "build/"))
@@ -298,7 +342,7 @@ class WriteTests(_Repo):
         os.remove(os.path.join(self.root, *DEMO_SMOKE_CONFIG.split("/")))
         os.rmdir(os.path.join(self.root, "tests", "DemoAssertions.TUnit.SmokeTest"))
         self.assertEqual(fs.write(self.root, "DemoAssertions"), ["wrote " + DEMO_SMOKE_CONFIG])
-        self.assertFalse(os.path.exists(os.path.join(self.root, "tests", "{{Package}}.TUnit.SmokeTest")))
+        self.assertFalse(os.path.exists(os.path.join(self.root, "tests", "{{Smoke}}")))
         self.assertEqual(self.check(), [])
 
     def test_write_refuses_without_a_pin(self):

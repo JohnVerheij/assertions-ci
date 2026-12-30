@@ -60,11 +60,12 @@ jobs:
         with:
           global-json-file: global.json
 
+      # Without a name: the one solution file of the repository.
       - name: Restore dependencies
-        run: dotnet restore "${PACKAGE}.TUnit.slnx" --locked-mode
+        run: dotnet restore --locked-mode
 
       - name: Build (so XML docs exist in obj/)
-        run: dotnet build "${PACKAGE}.TUnit.slnx" --configuration Release --no-restore
+        run: dotnet build --configuration Release --no-restore
 
       - name: Restore .NET tools
         run: dotnet tool restore

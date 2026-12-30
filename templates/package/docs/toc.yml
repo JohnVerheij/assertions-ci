@@ -17,6 +17,6 @@
     - name: License
       href: license.md
 - name: GitHub
-  href: https://github.com/JohnVerheij/{{Package}}.TUnit
+  href: https://github.com/JohnVerheij/{{repository}}
 - name: Family
   href: https://dotnetassertions.dev

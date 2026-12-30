@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Packages for more test frameworks.** `package-ci.yml` and `package-publish` have an input `adapters`, the test
+  frameworks with a package of their own. The default is `TUnit`; with `adapters: MSTest NUnit` the repository ships
+  `<Package>.MSTest` and `<Package>.NUnit`, each with its own test project and smoke test. The input `test-frameworks` of
+  `package-ci.yml` is for a core package that works in a test framework as it is: it adds a test project and a smoke test
+  for that framework, without a package (see [More test frameworks](README.md#more-test-frameworks)).
+- **A smoke test can opt out of the Native AOT gate** with `<SmokeNativeAot>false</SmokeNativeAot>`, for a test framework
+  that cannot run natively. The run shows it as a notice, and at least one smoke test must run natively.
+- **README samples per test framework.** A sample compiles against every smoke test project, and one that starts with
+  ` ```csharp NUnit ` against that of NUnit only. `tests/ReadmeSamples.Prelude.<name>.cs` declares what the samples use in
+  one test framework.
+- **The lint compares `ci.yml` with the projects**: `has-core`, `adapters` and `test-frameworks` must name what `src/` and
+  `tests/` have, as a project that they leave out would ship and run nowhere. The same for `has-core` and `adapters` of
+  `package-publish` in `release.yml`, so that a wrong one does not first show in a release.
+- **The lint knows MSTest, NUnit and xUnit.net v3**: the first package tag, and the minimum in the READMEs, as in
+  `NUnit 5.1.0 or later` or `<Project Sdk="MSTest.Sdk/4.5.3">`, against the central version. The Renovate preset updates
+  those lines in the pull request that updates the framework, and groups the packages of MSTest, those of xUnit.net v3, and
+  NUnit with NUnitLite.
+- **The family templates fit a repository without a TUnit adapter.** The `NuGet.config` of the smoke test is written for
+  each smoke test project, and the documentation site covers every package.
+
+### Changed
+
+- The core suite and the adapter suite run in one step, `Test suites`, with a group in the log for each project and
+  framework. The jobs have the same names, so no ruleset changes.
+- The README sample project is in a folder per test framework: `tests/.readme-samples/TUnit/`.
+- `package-docs.yml` builds the one solution file of the repository, whatever its name.
+
 ## [2.0.0] - 2026-12-26: every system by its own input, and a stricter release
 
 Major release. The input `test-macos` is gone, and two jobs that rulesets require have a new name. So Renovate's update of
