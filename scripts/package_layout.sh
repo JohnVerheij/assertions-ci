@@ -11,7 +11,8 @@
 #   PACKAGE          for example LogAssertions
 #   HAS_CORE         true or false
 #   ADAPTERS         the test frameworks with a package of their own, for example TUnit
-#   TEST_FRAMEWORKS  optional, the test frameworks the core is tested in without a package of its own
+#   TEST_FRAMEWORKS  the test frameworks the core is tested in without a package of its own; not set in package-publish, which
+#                    runs no tests
 #   GITHUB_OUTPUT
 # Runs in package-ci.yml, on Linux, Windows (Git Bash) and macOS (bash 3.2), and in the package-publish action.
 set -euo pipefail
@@ -20,6 +21,7 @@ export LC_ALL=C
 
 # package-publish has a step for the SBOM of each package.
 MAX_PACKAGES=6
+TESTS="${TEST_FRAMEWORKS+true}"
 TEST_FRAMEWORKS="${TEST_FRAMEWORKS:-}"
 FAILED=0
 
@@ -45,6 +47,8 @@ for NAME in $ADAPTERS $TEST_FRAMEWORKS; do
 done
 if [[ "$HAS_CORE" = false && ! "$ADAPTERS" =~ [^[:space:]] ]]; then
   fail "Without a core and without adapters there is no package"
+elif [[ "$TESTS" = true && ! "$ADAPTERS$TEST_FRAMEWORKS" =~ [^[:space:]] ]]; then
+  fail "Inputs 'adapters' and 'test-frameworks' are both empty: the smoke test of the packages needs a test framework"
 fi
 if [[ "$HAS_CORE" = false && "$TEST_FRAMEWORKS" =~ [^[:space:]] ]]; then
   fail "Input 'test-frameworks' needs a core: it is what the tests in these frameworks use"

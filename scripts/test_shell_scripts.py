@@ -21,12 +21,12 @@ BASH = shutil.which("bash")
 USABLE_BASH = BASH is not None and (sys.platform != "win32" or "\\git\\" in BASH.lower())
 NEEDS_BASH = unittest.skipUnless(USABLE_BASH or os.environ.get("CI") == "true", "needs bash: Git Bash on Windows")
 
-# A stand-in for dotnet: --version prints the SDK version; msbuild <project> -getProperty:<name> prints the value
+# A stand-in for dotnet: --version prints the SDK version, and fails without one; msbuild <project> -getProperty:<name> prints the value
 # that the test wrote to <project>.<name>, with a carriage return when CRLF is set (as on Windows), and fails for a
 # project whose .fail file exists; run writes its arguments to the file runs, reads its input as a test project can, and
 # fails for a project whose .<framework>.fail file exists.
 DOTNET = """#!/usr/bin/env bash
-if [ "$1" = --version ]; then printf '%s%s\\n' "$SDK_VERSION" "${CRLF:+$'\\r'}"; exit 0; fi
+if [ "$1" = --version ]; then [ -n "$SDK_VERSION" ] || exit 1; printf '%s%s\\n' "$SDK_VERSION" "${CRLF:+$'\\r'}"; exit 0; fi
 if [ "$1" = run ]; then
   echo "$*" >> runs
   cat > /dev/null
@@ -83,6 +83,10 @@ class PackageLayoutTests(ShellScriptTests):
         return self.run_bash("package_layout.sh", PACKAGE=package, HAS_CORE=has_core, ADAPTERS=adapters,
                              TEST_FRAMEWORKS=test_frameworks)
 
+    def max_packages(self):
+        with open(os.path.join(SCRIPTS, "package_layout.sh"), encoding="utf-8") as script:
+            return next(int(line.partition("=")[2]) for line in script if line.startswith("MAX_PACKAGES="))
+
     def assert_fails(self, message, **inputs):
         result, written = self.layout(**inputs)
         self.assertEqual(1, result.returncode, result.stdout + result.stderr)
@@ -133,6 +137,17 @@ class PackageLayoutTests(ShellScriptTests):
             "smoke=SnapshotAssertions.TUnit.SmokeTest SnapshotAssertions.MSTest.SmokeTest SnapshotAssertions.NUnit.SmokeTest\n",
             written)
 
+    def test_a_core_without_a_test_framework_fails(self):
+        self.assert_fails("Inputs 'adapters' and 'test-frameworks' are both empty: the smoke test of the packages needs a test "
+                          "framework", adapters=" ", test_frameworks="\n")
+
+    def test_the_publish_action_takes_a_core_without_adapters(self):
+        """package-publish does not take test-frameworks: it runs no tests."""
+        result, written = self.layout(adapters="")
+
+        self.assertEqual(0, result.returncode, result.stdout)
+        self.assertIn("packages=LogAssertions\npackage-1=LogAssertions\n", written)
+
     def test_a_core_without_adapters(self):
         result, written = self.layout(adapters="", test_frameworks="NUnit")
 
@@ -165,20 +180,27 @@ class PackageLayoutTests(ShellScriptTests):
         self.assert_fails("Input 'test-frameworks' needs a core", has_core="false", test_frameworks="NUnit")
 
     def test_more_packages_than_the_publish_action_has_steps_for_fail(self):
-        result, _ = self.layout(adapters="A B C D E")
+        most = self.max_packages()
+        names = [f"A{number}" for number in range(1, most)]
+        result, _ = self.layout(adapters=" ".join(names))
         self.assertEqual(0, result.returncode, result.stdout)
         os.remove(os.path.join(self.folder, "output"))
 
-        self.assert_fails("7 packages, and package-publish has the steps for 6", adapters="A B C D E F")
+        self.assert_fails(f"{most + 1} packages, and package-publish has the steps for {most}", adapters=" ".join([*names, "More"]))
 
     def test_the_publish_action_has_a_step_for_each_package(self):
         with open(os.path.join(SCRIPTS, "..", ".github", "actions", "package-publish", "action.yml"), encoding="utf-8") as file:
             action = file.read()
-        for number in range(1, 7):
+        steps = action.split("\n    - name: ")
+        for number in range(1, self.max_packages() + 1):
             package = "${{ steps.layout.outputs.package-%d }}.${{ inputs.version }}" % number
-            self.assertEqual(1, action.count(f"/{package}.nupkg\n"), number)
-            self.assertEqual(1, action.count(f"/{package}.cdx.json\n"), number)
-        self.assertNotIn("outputs.package-7", action)
+            found = [step for step in steps if f"/{package}.nupkg\n" in step]
+            self.assertEqual(1, len(found), number)
+            self.assertIn(f"/{package}.cdx.json\n", found[0])
+            self.assertEqual(3 if number > 1 else 2, found[0].count("steps.layout.outputs.package-"), number)
+            # Every repository has a first package, and a step for any other one runs only when there is such a package.
+            self.assertEqual(number > 1, f"\n      if: steps.layout.outputs.package-{number} != ''\n" in found[0], number)
+        self.assertNotIn(f"outputs.package-{self.max_packages() + 1}", action)
 
     def test_without_adapters_set_fails(self):
         result, _ = self.layout(adapters=None)
@@ -287,6 +309,14 @@ class TargetFrameworksTests(ShellScriptTests):
 
         self.assertNotEqual(0, result.returncode)
         self.assertIn("Could not read the target frameworks of tests/LogAssertions.TUnit.SnapshotTests", result.stderr)
+
+    def test_an_sdk_that_does_not_run_fails(self):
+        self.projects()
+
+        result, written = self.run_script(sdk="")
+
+        self.assertNotEqual(0, result.returncode)
+        self.assertNotIn("runtimes", written)
 
     def test_an_unsupported_framework_fails(self):
         self.projects(frameworks="net10.0;netstandard2.0")

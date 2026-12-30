@@ -127,10 +127,11 @@ package name after `<Package>.`. For `adapters: MSTest Xunit.Aot` the workflow e
 | `src/<Package>.<name>/` | `adapters` |
 | `tests/<Package>.<name>.Tests/`, run with coverage | `adapters` and `test-frameworks` |
 | `tests/<Package>.<name>.SmokeTest/`, assembly name `Smoke.Consumer` | `adapters` and `test-frameworks` |
-| `tests/<Package>.SnapshotTests/`, public API snapshot tests | one, instead of `tests/<Package>.TUnit.SnapshotTests/`, when `TUnit` is not in `adapters` |
+| `tests/<Package>.SnapshotTests/`, public API snapshot tests, run without coverage | one, instead of `tests/<Package>.TUnit.SnapshotTests/`, when `TUnit` is not in `adapters` |
 
 `test-frameworks` is for a core package that works in a test framework as it is: its tests and its smoke test run in that
-framework, and there is no package for it. Every package of a repository has the same version. The TUnit contract tests of a
+framework, and there is no package for it. The smoke test of a repository is always in a test framework, so one of the two
+inputs has a name. Every package of a repository has the same version. The TUnit contract tests of a
 release run only for a repository with a TUnit adapter.
 
 Every test project is a program that `dotnet run` starts, on Microsoft.Testing.Platform, and takes the coverage options of
@@ -230,7 +231,7 @@ Besides the tests, `package-ci.yml` checks what a consumer gets:
 | --- | --- |
 | Coverage per test run | Nothing: before the merge, a table in the job summary shows each suite's coverage per framework and assembly, so code that only one framework covers shows. The thresholds apply to the merged report |
 | NuGet package validation | [Meziantou's validator](https://github.com/meziantou/Meziantou.Framework) on every packed package: SourceLink and a deterministic build, symbols whose sources resolve, XML documentation, readme, license, repository metadata, tags, optimized assemblies. An icon is required from version 1.0.0. When all it reports is addresses that gave no answer for a moment (HTTP 408, 429 or 5xx on a source file, a broken connection, or a project page that cannot be read), it runs again after 15, 30 and 60 seconds, but no new run starts more than five minutes after the first one, and it fails when that did not help. For a project page the tool does not say what the answer was, so a wrong address runs again too, and the error then says to check it. The tool's version is pinned in the workflow and updated by Renovate here |
-| Dependency minimums | `scripts/dependency_minimums.py` compares the dependency minimums of each packed package with those of its baseline: the highest version on nuget.org that is not above the packed one (the version before it, or the version itself once it is published; a release is never compared with a preview), in each target framework the baseline also has. A raised minimum reaches every consumer, so an entry of the version's CHANGELOG section (a paragraph, also one wrapped over several lines, such as a list item; a heading; or a table row) must name the dependency in code formatting and give its new minimum, not as the old one after "from", as in ``- **`TUnit.Assertions`** and **`TUnit.Core`** minimum versions raised from 1.85.0 to 1.90.2.`` For a package version that is not on nuget.org yet, a missing entry fails a release build and any build whose CHANGELOG has a heading for the version, also an empty one (a release pull request). On other builds it is a notice. A package version that is already on nuget.org, after its release or as one package of a partly published release, is compared with itself as published, so a dependency update since then is a notice. A notice gives the entry the next release needs, so the update still merges, and that entry under `[Unreleased]` answers it. A failure to read nuget.org, after four tries, fails a release build only; an unreadable CHANGELOG or package (also a packed version or dependency minimum that is not a version), or packed packages that differ in version, fail every build. The adapter's dependency on its own core package is not checked |
+| Dependency minimums | `scripts/dependency_minimums.py` compares the dependency minimums of each packed package with those of its baseline: the highest version on nuget.org that is not above the packed one (the version before it, or the version itself once it is published; a release is never compared with a preview), in each target framework the baseline also has. A raised minimum reaches every consumer, so an entry of the version's CHANGELOG section (a paragraph, also one wrapped over several lines, such as a list item; a heading; or a table row) must name the dependency in code formatting and give its new minimum, not as the old one after "from", as in ``- **`TUnit.Assertions`** and **`TUnit.Core`** minimum versions raised from 1.85.0 to 1.90.2.`` For a package version that is not on nuget.org yet, a missing entry fails a release build and any build whose CHANGELOG has a heading for the version, also an empty one (a release pull request). On other builds it is a notice. A package version that is already on nuget.org, after its release or as one package of a partly published release, is compared with itself as published, so a dependency update since then is a notice. A notice gives the entry the next release needs, so the update still merges, and that entry under `[Unreleased]` answers it. A failure to read nuget.org, after four tries, fails a release build only; an unreadable CHANGELOG or package (also a packed version or dependency minimum that is not a version), or packed packages that differ in version, fail every build. A dependency on another package of the same build, as an adapter has on its core package, is not checked |
 | XML documentation | `scripts/xmldoc_check.py` on the packed XML documentation, which is what an IDE shows: an empty member, a generator placeholder summary (`Generated extension method for ...`), or an `<inheritdoc cref>` (also one inside `<summary>`) that leads to no summary. A summary with only a reference such as `<see cref>` counts. A target is resolved in the same framework where it exists; a member of a documented type without an entry of its own is reported, any other target outside the packages (TUnit, the .NET libraries) is not checked |
 | Package contents | `scripts/package_files.py` when `expected-package-files` is given: a path that is in none of the packed packages. An analyzer can be in the core package: a project that references only the adapter gets it too. NuGet imports `build/<package>.props` and `build/<package>.targets` (also from `buildTransitive/` and `buildMultiTargeting/`) only from the package of that name, so for a file named after one of the packages only that package counts |
 | .NET release gate | `scripts/net_line_gate.py` on the restore output of `src/*`: per target framework, a package that ships to consumers (the license gate's walk) and ships one version per .NET release must not be newer than the framework. Microsoft.Extensions.Logging 11.0.0 in the `net10.0` dependencies fails it. Such a package is a `System.*`, `Microsoft.Extensions.*`, `Microsoft.AspNetCore.*`, `Microsoft.Bcl.*`, `Microsoft.NETCore.*` or `Microsoft.Win32.*` package whose `.nuspec` repository is `dotnet/dotnet`, `dotnet/runtime`, `dotnet/aspnetcore` or `dotnet/extensions`; a package whose `.nuspec` names no repository is not checked. Build-only packages (PrivateAssets=all, such as SourceLink) are not checked either |
@@ -241,9 +242,10 @@ Besides the tests, `package-ci.yml` checks what a consumer gets:
 `scripts/readme_samples.py` turns every C# sample of the root README and the package READMEs (`src/*/README.md`)
 into a project, `tests/.readme-samples/<name>/` (generated, not committed), for each smoke test project
 (`tests/<Package>.<name>.SmokeTest/`), and the step builds it against the packed
-packages. The project takes the smoke test project's SDK and package references, with the packed version and their
-per-framework conditions (a dependency with a version per target framework keeps it), and turns implicit usings and
-nullable reference types on, as in a consumer's project. A nullable warning in a sample is an error, because it breaks
+packages. The project takes the smoke test project's SDK, `OutputType`, `EnableNUnitRunner` and package references, with the
+packed version and their per-framework conditions (a dependency with a version per target framework keeps it), and turns
+implicit usings and nullable reference types on, as in a consumer's project. A package that only the native publish of the
+smoke test needs, with the condition `'$(PublishAot)' == 'true'`, is left out. A nullable warning in a sample is an error, because it breaks
 the build of a consumer that treats warnings as errors. `#line` directives map every sample line back to its README, so
 an error names the README line. With `readme-samples: enforce` the build fails. With `report` it is a warning: the first
 ten errors as annotations on their README lines (GitHub shows ten per step) and all of them in the job summary. A code
@@ -275,8 +277,8 @@ The conventions:
   (`> `) is no sample: a quote is an aside, such as an example of a mistake.
 - A sample compiles in the project of every test framework. One for a single test framework names it, as in
   ` ```csharp NUnit `, and compiles in that project only; ` ```csharp MSTest NUnit ` compiles in both. The name is the one
-  in the name of the smoke test project (`Xunit.Aot` is another one than `Xunit`), in any case. GitHub and nuget.org show
-  such a block like any other C# block.
+  in the name of the smoke test project (`Xunit.Aot` is another one than `Xunit`), in any case. A word that names no smoke
+  test project of the repository counts as no name. GitHub and nuget.org show such a block like any other C# block.
 - Every fenced block of a README must close (CommonMark). A closing fence has nothing but the fence characters on its
   line and is indented at most three spaces, counted from the content of its list item or block quote. A line
   such as "\`\`\` More text." does not close a block: GitHub and nuget.org then render the rest of the README as code,
@@ -289,6 +291,8 @@ The conventions:
   statement or declaration (one whose last line does not end in `;` or `}`), stays with the line before it, whatever
   it starts with. A sample with a file-scoped namespace compiles as a file of its own, its namespace prefixed with the
   sample's, so two samples may declare the same types.
+- An assembly attribute, such as `[assembly: Parallelize]`, stands in front of the namespace. The samples of a test
+  framework are one assembly, so one that an earlier sample has is left out: every README can show a complete file.
 - `tests/ReadmeSamples.Prelude.cs` declares what the samples use without declaring it: global usings, types in
   namespace `ReadmeSamples`, and fields or helpers of `public partial class Prelude` there, from which every wrapping
   class derives. A field `protected FakeLogCollector collector = new();` serves every sample that uses `collector`.

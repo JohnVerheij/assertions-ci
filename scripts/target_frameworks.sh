@@ -54,7 +54,8 @@ write_frameworks() {
 write_frameworks suites "$SUITES"
 write_frameworks snapshot "$SNAPSHOT"
 write_frameworks smoke "$SMOKE"
-SDK=$(names "$(dotnet --version)")
+SDK=$(dotnet --version)   # on a line of its own, so that a failure stops the script
+SDK=$(names "$SDK")
 SDK_CHANNEL=${SDK%"${SDK#*.*.}"}
 SDK_CHANNEL=${SDK_CHANNEL%.}
 CHANNELS=""

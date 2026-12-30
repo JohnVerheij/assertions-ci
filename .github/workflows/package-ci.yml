@@ -402,20 +402,26 @@ jobs:
         # feed (its NuGet.config maps <Package>.* to ../../artifacts). SmokePackageVersion pins the exact
         # packed version; absolute --source paths avoid NuGet's fragile relative-path handling on Linux.
         # No locked mode here: the package was packed in this run, so its hash can't be in a lock file.
+        # A project that does not build does not stop the build of the others.
         env:
           SMOKE_VERSION: ${{ steps.packed.outputs.version }}
           SMOKE: ${{ steps.layout.outputs.smoke }}
           PROJECTS: ${{ steps.frameworks.outputs.smoke }}
         run: |
+          FAILED=0
           for NAME in $SMOKE; do
             PROJECT="tests/${NAME}/${NAME}.csproj"
-            dotnet restore "$PROJECT" \
+            if ! dotnet restore "$PROJECT" \
               --force-evaluate \
               -p:SmokePackageVersion="$SMOKE_VERSION" \
               --source "$GITHUB_WORKSPACE/artifacts" \
-              --source "https://api.nuget.org/v3/index.json"
-            dotnet build "$PROJECT" --configuration Release --no-restore -p:SmokePackageVersion="$SMOKE_VERSION"
+              --source "https://api.nuget.org/v3/index.json" ||
+              ! dotnet build "$PROJECT" --configuration Release --no-restore -p:SmokePackageVersion="$SMOKE_VERSION"; then
+              echo "::error::The smoke test $NAME does not build against the packed packages"
+              FAILED=1
+            fi
           done
+          if [ "$FAILED" -ne 0 ]; then exit 1; fi
           bash .assertions-ci/scripts/run_suites.sh -p:SmokePackageVersion="$SMOKE_VERSION"
 
       - name: README code samples
@@ -541,9 +547,13 @@ jobs:
               echo "::notice::$NAME does not run with Native AOT (SmokeNativeAot is false)"
               continue
             fi
-            restore_aot "tests/$NAME/$NAME.csproj"
+            COUNT=$((COUNT + 1))
+            if ! restore_aot "tests/$NAME/$NAME.csproj"; then
+              echo "::error::The restore of $NAME for Native AOT failed"
+              FAILED="$FAILED, $NAME"
+              continue
+            fi
             for TFM in $FRAMEWORKS; do
-              COUNT=$((COUNT + 1))
               echo "::group::$NAME with Native AOT on $TFM"
               native_aot "$NAME" "$TFM" || FAILED="$FAILED, $NAME on $TFM"
               echo "::endgroup::"

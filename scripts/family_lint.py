@@ -7,13 +7,14 @@ Checks, each exit 1 on a violation:
 - CHANGELOG.md follows Keep a Changelog and the family conventions; its [unreleased] link compares from the newest
   version in the file;
 - every src/**/*.csproj has the same <Version>, in the form 1.2.0 or 1.2.0-preview.1, and CHANGELOG.md has no newer one;
+- src/ has a project of a package;
 - ci.yml and release.yml give package-ci.yml the same inputs, except release, and the inputs that say what the repository has
   (has-core, adapters, test-frameworks) name its projects, also those of package-publish;
 - every src/**/*.csproj <PackageTags> follows the two-variant order;
 - American English: no known British spellings in tracked text files (a word list; release history and snapshot
   baselines excepted);
-- README facts: the minimum of a test framework in every README equals its central version, the TUnit adapter's README names
-  every sibling package, and the first row of the SECURITY.md supported-versions table is the current version line (for a
+- README facts: the minimum of a test framework in every README equals its central version, which a test framework with a
+  package must have, the TUnit adapter's README names every sibling package, and the first row of the SECURITY.md supported-versions table is the current version line (for a
   preview, the line of the latest release);
 - target frameworks: every project lists the target frameworks of the TUnit adapter, or of the core without one (a Roslyn
   component targets netstandard2.0 instead), and the .NET badge and the requirements line of every README name exactly those .NET
@@ -43,6 +44,7 @@ VERSION = r"\d+\.\d+\.\d+(?:-preview\.[1-9]\d*)?"
 VER_RE = re.compile(rf"^## \[({VERSION})\] - \d{{4}}-\d{{2}}-\d{{2}}: \S.*$")
 PACKAGE_CI_RE = re.compile(r" *uses: +JohnVerheij/assertions-ci/\.github/workflows/package-ci\.yml@")
 PACKAGE_CI = "package-ci.yml"
+PACKAGE_PUBLISH = "package-publish"
 # The step of a release that publishes; its key can follow the - of the step.
 PUBLISH_RE = re.compile(r" *(?:- +)?uses: +JohnVerheij/assertions-ci/\.github/actions/package-publish@")
 JOB_RE = re.compile(r" *[\w-]+:(?: +#.*)?$")
@@ -59,8 +61,9 @@ BOOLEANS = ("true", "True", "TRUE", "false", "False", "FALSE")
 UNREADABLE_CALL = ("the inputs of package-ci.yml cannot be read; call it once, write the keys of its job and of with: without "
                    "quotes and each on a line of its own, a value of more lines as a | block, and no quote or # in another "
                    "value; name it elsewhere only in a comment on a line of its own")
-UNREADABLE_PUBLISH = ("the inputs of package-publish cannot be read; write each on a line of its own below with:, a value of more "
-                      "lines as a | block, and no quote or # in another value")
+UNREADABLE_PUBLISH = ("the inputs of package-publish cannot be read; call it once, with: below uses:, write each input on a line of "
+                      "its own, a value of more lines as a | block, and no quote or # in another value; name it elsewhere only in "
+                      "a comment on a line of its own")
 VER_LOOSE = re.compile(rf"^## \[({VERSION})\]")
 FOOT_RE = re.compile(rf"^\[({VERSION})\]:(\s*)(\S.*?)\s*$")
 UNREL_FOOT_RE = re.compile(r"^\[[Uu]nreleased\]:(\s*)(\S.*?)\s*$")
@@ -243,9 +246,10 @@ SPELLING_SKIP = re.compile(
 )
 
 CENTRAL_VERSION_RE = re.compile(r'<PackageVersion\s+Include="([^"]+)"\s+Version="([^"]+)"')
-FLOOR_RE = re.compile(r"TUnit (\d+\.\d+\.\d+) or later")
-# A README line that states requirements: the bold label anywhere, the plain label at the start of a line (after a
-# list or quote marker), or the TUnit minimum of the adapter.
+# A README line that states requirements: the minimum of a test framework, the bold label anywhere, or the plain label at the
+# start of a line (after a list or quote marker).
+FLOOR_RE = re.compile(rf"(?<!\w)(?:{'|'.join(re.escape(framework.title) for framework in TEST_FRAMEWORKS.values())}) "
+                      r"\d+\.\d+\.\d+ or later")
 REQUIREMENTS_RE = re.compile(r"\*\*Requirements:\*\*|^\s*(?:[-*+>]\s+)*Requirements:")
 VERSION_RE = re.compile(r"(\d+)\.(\d+)\.\d+(.*)")
 VERSION_LINE_RE = re.compile(r"`(\d+\.\d+)\.x`")
@@ -346,25 +350,26 @@ def _required_readmes(package: str, adapters: Iterable[str]) -> set[str]:
 
 def _floor_issues(root: str, package: str) -> list[str]:
     """The minimum of a test framework in the READMEs against its central version. The README of its package and the one of the
-    repository must state it; any other one can."""
+    repository must be there and state it; any other one can."""
     props = os.path.join(root, "Directory.Packages.props")
     central = dict(CENTRAL_VERSION_RE.findall(_read(props))) if os.path.isfile(props) else {}
     adapters = _adapters(root, package)
-    out = []
+    readmes = {name: os.path.isfile(os.path.join(root, *name.split("/")))
+               for name in sorted(_required_readmes(package, adapters).union(_readmes(root)))}
+    out = [f"{name}: missing" for name, there in readmes.items() if not there]
     for name, framework in TEST_FRAMEWORKS.items():
+        required = _required_readmes(package, [name]) if name in adapters else set()
         if framework.dependency in central:
-            required = _required_readmes(package, [name]) if name in adapters else set()
-            for readme in sorted(required.union(_readmes(root), ["README.md"])):
+            for readme in (name for name, there in readmes.items() if there):
                 out += _readme_floor_issues(root, readme, framework, central[framework.dependency], readme in required)
+        elif required:
+            out.append(f"Directory.Packages.props: no version of {framework.dependency}, the minimum of {package}.{name}")
     # xUnit.net has two packages with one minimum, so the README of the repository can be reported for both.
     return list(dict.fromkeys(out))
 
 
 def _readme_floor_issues(root: str, name: str, framework: TestFramework, version: str, required: bool) -> list[str]:
-    path = os.path.join(root, *name.split("/"))
-    if not os.path.isfile(path):
-        return [f"{name}: missing"] if required else []
-    title, text = framework.title, _read(path)
+    title, text = framework.title, _read(os.path.join(root, *name.split("/")))
     floors = re.findall(rf"(?<!\w){re.escape(title)} (\d+\.\d+\.\d+) or later", text)
     if not floors and required:
         return [f"{name}: no '{title} X.Y.Z or later' line (the {title} minimum)"]
@@ -461,8 +466,8 @@ def lint_layout(root: str, package: str) -> list[str]:
     has the same inputs, and lint_workflows reports a call that cannot be read and an expression."""
     shipped = family_sync.packages(root, package)
     adapters = set(_adapters(root, package))
-    tested = {name[len(package) + 1: -len(family_sync.SMOKE_SUFFIX)] for name in family_sync.smoke_tests(root, package)}
-    there = {"has-core": {"true" if package in shipped else "false"}, "adapters": adapters, "test-frameworks": tested - adapters}
+    there = {"has-core": {"true" if package in shipped else "false"}, "adapters": adapters,
+             "test-frameworks": family_sync.tested_frameworks(root, package) - adapters}
     try:
         out = _layout_issues("ci.yml", PACKAGE_CI, _package_ci_inputs(os.path.join(root, ".github", "workflows", "ci.yml")), there)
     except ValueError:
@@ -472,11 +477,13 @@ def lint_layout(root: str, package: str) -> list[str]:
     except ValueError:
         return [*out, f".github/workflows/release.yml: {UNREADABLE_PUBLISH}"]
     del there["test-frameworks"]
-    return out + _layout_issues("release.yml", "package-publish", published, there)
+    out += [f".github/workflows/release.yml: input {name} of {PACKAGE_PUBLISH} is an expression; write the value itself"
+            for name in there if "${{" in (published or {}).get(name, "")]
+    return out + _layout_issues("release.yml", PACKAGE_PUBLISH, published, there)
 
 
 def _layout_issues(file: str, called: str, inputs: 'dict[str, str] | None', there: dict[str, set[str]]) -> list[str]:
-    """The inputs that name something else than there is; none without a call."""
+    """The inputs that name something else than there is; none without a call. Another check reports an expression."""
     out = []
     for name, expected in there.items() if inputs is not None else ():
         value = inputs.get(name, LAYOUT_DEFAULTS[name])
@@ -489,16 +496,22 @@ def _layout_issues(file: str, called: str, inputs: 'dict[str, str] | None', ther
 
 
 def _publish_inputs(path: str) -> 'dict[str, str] | None':
-    """The inputs of the step that calls package-publish; None without such a step. The family writes with: below uses:. A
-    ValueError says that an input is written in a way this does not read."""
+    """The inputs of the step that calls package-publish; None without such a step. As for package-ci.yml, one line outside
+    comments names it, the one with uses:. The family writes with: below that line, and every call needs inputs, so a ValueError
+    says that something is written in a way this does not read, also when there is no with: there."""
     lines = [line.rstrip() for line in _read(path).splitlines() if line.strip()] if os.path.isfile(path) else []
-    call = next((number for number, line in enumerate(lines) if PUBLISH_RE.match(line)), None)
-    if call is None:
+    calls = [number for number, line in enumerate(lines) if PACKAGE_PUBLISH in line and not _is_comment(line)]
+    if not calls:
         return None
+    call = calls[0]
+    if len(calls) > 1 or not PUBLISH_RE.match(lines[call]):
+        raise ValueError(UNREADABLE_PUBLISH)
     depth = lines[call].index("uses:")
     step = _deeper(lines[call + 1:], depth - 1)
-    given = next((number for number, line in enumerate(step) if WITH_RE.match(line)), None)
-    return {} if given is None else _read_inputs(_deeper(step[given + 1:], depth))
+    given = next((number for number, line in enumerate(step) if WITH_RE.match(line) and _depth(line) == depth), None)
+    if given is None:
+        raise ValueError(UNREADABLE_PUBLISH)
+    return _read_inputs(_deeper(step[given + 1:], depth))
 
 
 def _listed(names: Iterable[str]) -> str:
@@ -687,17 +700,12 @@ def _readme_net_issues(name: str, text: str, versions: list[str], required: bool
         if set(named) != set(versions):
             out.append(f"{name}: .NET badge names {' | '.join(named)}, the packages target {wanted}")
     majors = {version.split(".")[0] for version in versions}
-    for line in text.splitlines():
-        if not (FLOOR_RE.search(line) or REQUIREMENTS_RE.search(line)):
-            continue
-        mentioned = set(NET_MENTION_RE.findall(line))
-        if not mentioned:
-            if required:
-                out.append(f"{name}: the requirements line names no .NET version (the packages target {wanted})")
-        elif mentioned != majors:
-            out.append(f"{name}: the requirements line names .NET {', '.join(sorted(mentioned, key=int))}, "
-                       f"the packages target .NET {', '.join(sorted(majors, key=int))}")
-    return out
+    stated = [mentioned for line in text.splitlines() if FLOOR_RE.search(line) or REQUIREMENTS_RE.search(line)
+              if (mentioned := set(NET_MENTION_RE.findall(line)))]
+    if not stated and required:
+        out.append(f"{name}: no requirements line names a .NET version (the packages target {wanted})")
+    return out + [f"{name}: the requirements line names .NET {', '.join(sorted(mentioned, key=int))}, "
+                  f"the packages target .NET {', '.join(sorted(majors, key=int))}" for mentioned in stated if mentioned != majors]
 
 
 def lint_frameworks(root: str, package: str) -> list[str]:
@@ -741,7 +749,9 @@ def main(argv: list[str]) -> int:
     issues += lint_spelling(root, _tracked_files(root))
     drift: list[str] = []
     package = package_of(root)
-    if package:
+    if not package:
+        issues.append(family_sync.NO_PACKAGE)
+    else:
         issues += lint_layout(root, package)
         issues += lint_readme_facts(root, package)
         issues += lint_frameworks(root, package)

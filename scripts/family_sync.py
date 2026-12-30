@@ -5,8 +5,8 @@ Usage: family_sync.py [--write] [<repo root>]  (default: the current directory)
 The templates live in templates/package/ of assertions-ci, with the repository's path; a template may end in
 .template, which the written file drops (the workflow callers do, so no tool in assertions-ci reads them as workflows,
 and so does docs/docfx.json, whose {{packages}} line is not valid JSON). Placeholders:
-- {{Package}}: the package name without .TUnit (from src/<Package>.TUnit/, or from src/<Package>/ without a TUnit adapter);
-  {{domain}}: its documentation domain; {{repository}}: the name of the repository;
+- {{Package}}: the package name without the test framework (from src/<Package>.TUnit/; without a TUnit adapter from
+  src/<Package>/, and without a core from src/<Package>.<test framework>/); {{domain}}: its documentation domain; {{repository}}: the name of the repository;
 - {{assertions-ci}}: the assertions-ci pin of the repository's own ci.yml, so every caller uses the same commit;
 - a line starting with {{packages}} is written once for each package the repository ships, the core first, with {{package}} its
   name and {{comma}} a comma, except in the last one;
@@ -33,7 +33,11 @@ TUNIT_SUFFIX = ".TUnit"
 SMOKE_SUFFIX = ".SmokeTest"
 PACKAGES_LINE = "{{packages}}"
 PACKAGE_RE = re.compile(r"[A-Z][A-Za-z0-9]*Assertions")
+ADAPTER_RE = re.compile(rf"({PACKAGE_RE.pattern})\..+")
 NOT_PACKABLE_RE = re.compile(r"<IsPackable>\s*false\s*</IsPackable>", re.IGNORECASE)
+
+# The issue of a repository for which package_name finds nothing.
+NO_PACKAGE = "no project of a package: src/<Package>/<Package>.csproj or src/<Package>.<name>/<Package>.<name>.csproj"
 
 # Files that moved into assertions-ci (scripts/, codeql/); a repository that still has them is out of date.
 OBSOLETE = (
@@ -86,25 +90,39 @@ def read_template(rel: str) -> str:
 
 
 def package_name(root: str) -> 'str | None':
-    """The package name (without .TUnit) of the repository's adapter project, from src/<Package>.TUnit/; without a TUnit
-    adapter the name of its core package, from src/<Package>/."""
+    """The package name of the repository, without the test framework: that of its TUnit adapter, from src/<Package>.TUnit/;
+    without one that of its core package, from src/<Package>/; and without a core that of another adapter, from
+    src/<Package>.<name>/."""
     names = _projects(root, "src")
-    adapters = [name[: -len(TUNIT_SUFFIX)] for name in names if name.endswith(TUNIT_SUFFIX)]
+    tunit = [name[: -len(TUNIT_SUFFIX)] for name in names if name.endswith(TUNIT_SUFFIX)]
     cores = [name for name in names if PACKAGE_RE.fullmatch(name)]
-    return next(iter(adapters + cores), None)
+    others = [match.group(1) for name in names if (match := ADAPTER_RE.fullmatch(name)) and _packs(root, name)]
+    return next(iter(tunit + cores + others), None)
 
 
 def packages(root: str, package: str) -> list[str]:
     """The packages the repository ships, the core first: the projects in src named after the package that do not turn packing
     off, as an analyzer does that ships inside another package."""
-    return [name for name in _projects(root, "src") if name == package or name.startswith(package + ".")
-            if not NOT_PACKABLE_RE.search(_read(os.path.join(root, "src", name, f"{name}.csproj")))]
+    return [name for name in _projects(root, "src")
+            if (name == package or name.startswith(package + ".")) and _packs(root, name)]
+
+
+def tested_frameworks(root: str, package: str) -> set[str]:
+    """The test frameworks with a test project or a smoke test project: tests/<Package>.<name>.Tests and
+    tests/<Package>.<name>.SmokeTest."""
+    project = re.compile(rf"{re.escape(package)}\.(.+)(?:\.Tests|{re.escape(SMOKE_SUFFIX)})")
+    return {match.group(1) for name in _projects(root, "tests") if (match := project.fullmatch(name))}
 
 
 def smoke_tests(root: str, package: str) -> list[str]:
     """The names of the smoke test projects: those in tests, and one for each adapter, which needs one."""
     found = {name for name in _projects(root, "tests") if name.startswith(package + ".") and name.endswith(SMOKE_SUFFIX)}
     return sorted(found | {name + SMOKE_SUFFIX for name in packages(root, package) if name != package})
+
+
+def _packs(root: str, name: str) -> bool:
+    """Whether a project in src makes a package: it does not turn packing off."""
+    return not NOT_PACKABLE_RE.search(_read(os.path.join(root, "src", name, f"{name}.csproj")))
 
 
 def _projects(root: str, folder: str) -> list[str]:
@@ -238,7 +256,7 @@ def main(argv: list[str]) -> int:
     root = paths[0] if paths else "."
     package = package_name(root)
     if not package:
-        print(f"::error::{root} has no src/<Package>.TUnit/<Package>.TUnit.csproj and no src/<Package>/<Package>.csproj")
+        print(f"::error::{root}: {NO_PACKAGE}")
         return 1
     if write_mode:
         try:

@@ -149,8 +149,13 @@ class PartsTests(unittest.TestCase):
         self.assertEqual([(kind, start) for kind, start, _ in parts], [("type", 0), ("statements", 5)])
 
     def test_assembly_attribute(self):
-        _, parts, _ = _kinds("[assembly: Some.Attribute]")
-        self.assertEqual(parts[0][0], "assembly")
+        _, parts, _ = _kinds("[assembly: Some.Attribute]", "[assembly: Other(", "    1)]", "", "[Test]",
+                             "public async Task T() { }")
+        self.assertEqual([(kind, start) for kind, start, _ in parts], [("assembly", 0), ("assembly", 1), ("member", 4)])
+
+    def test_assembly_attribute_before_a_file_scoped_namespace(self):
+        usings, parts, file_scoped = _kinds("using X;", "", "[assembly: A]", "", "namespace My.Tests;", "public class T { }")
+        self.assertEqual((usings, parts, file_scoped), (["using X;"], [("assembly", 2, ["[assembly: A]"])], 4))
 
     def test_file_scoped_namespace(self):
         usings, parts, file_scoped = _kinds("using X;", "namespace My.Tests;", "public class A { }")
@@ -254,6 +259,18 @@ class RenderTests(unittest.TestCase):
         text = rs.render(_sample("[assembly: A]", "public class T { }"), 1)
         self.assertNotIn("class Sample", text)
         self.assertLess(text.index("[assembly: A]"), text.index("namespace ReadmeSamples.Sample001"))
+        self.assertLess(text.index("namespace ReadmeSamples.Sample001"), text.index("public class T { }"))
+
+    def test_an_assembly_attribute_is_in_one_sample_only(self):
+        seen = set()
+        first, second, third = (rs.render(_sample(*lines), 1, seen) for lines in (
+            ("[assembly: A(1)]", "namespace My;", "class T { }"),
+            ("[assembly:  A(1)]", "[assembly: B]", "namespace My;", "class T { }"),
+            ("[assembly: A(1)]", "class T { }")))
+        self.assertIn('#line 10 "README.md"\n[assembly: A(1)]\n#line default\n#line 11 "README.md"\nnamespace ', first)
+        self.assertNotIn("A(1)", second + third)
+        self.assertIn("[assembly: B]", second)
+        self.assertIn("class T { }", third)
 
     def test_file_scoped_namespace_is_a_file_of_its_own_with_a_prefix(self):
         text = rs.render(_sample("using X;", "namespace My; // tests", "public class T { }"), 1)
@@ -320,6 +337,19 @@ class ProjectTests(unittest.TestCase):
         self.assertIn(f'  <ItemGroup Condition="{net11}">\n    <PackageReference Include="Lib" Version="11.0.0" />\n'
                       '    <PackageReference Include="Other" Version="2.0.0" />\n  </ItemGroup>', text)
         self.assertNotIn("ArtifactsLocalFeedExists", text)
+
+    def test_references_of_the_native_publish_only_are_left_out(self):
+        native = "'$(PublishAot)' == 'true'"
+        smoke = ET.fromstring(f'''<Project>
+  <ItemGroup Condition="{native}"><PackageReference Include="NUnitLite" Version="5.1.0" /></ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="NUnit" Version="5.1.0" />
+    <PackageReference Include="Lib" Version="1.0.0" Condition="'$(TargetFramework)' == 'net10.0' and {native.replace(' ', '')}" />
+    <PackageReference Include="NUnit3TestAdapter" Version="6.3.0" Condition="{native.replace('==', '!=')}" />
+  </ItemGroup>
+</Project>''')
+        self.assertEqual(rs.package_references(smoke, "Demo", "1.2.3"),
+                         [(None, "NUnit", "5.1.0"), (None, "NUnit3TestAdapter", "6.3.0")])
 
     def test_group_and_item_framework_conditions_both_apply(self):
         net10 = "'$(TargetFramework)' == 'net10.0'"

@@ -18,21 +18,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that cannot run natively. The run shows it as a notice, and at least one smoke test must run natively.
 - **README samples per test framework.** A sample compiles against every smoke test project, and one that starts with
   ` ```csharp NUnit ` against that of NUnit only. `tests/ReadmeSamples.Prelude.<name>.cs` declares what the samples use in
-  one test framework.
+  one test framework. More than one sample can have the same assembly attribute, and a file-scoped namespace can follow it.
 - **The lint compares `ci.yml` with the projects**: `has-core`, `adapters` and `test-frameworks` must name what `src/` and
   `tests/` have, as a project that they leave out would ship and run nowhere. The same for `has-core` and `adapters` of
-  `package-publish` in `release.yml`, so that a wrong one does not first show in a release.
+  `package-publish` in `release.yml`, so that a wrong one does not first show in a release. As for `package-ci.yml`, the
+  lint reports a call of `package-publish` that it cannot read, and an expression in one of the two.
 - **The lint knows MSTest, NUnit and xUnit.net v3**: the first package tag, and the minimum in the READMEs, as in
   `NUnit 5.1.0 or later` or `<Project Sdk="MSTest.Sdk/4.5.3">`, against the central version. The Renovate preset updates
   those lines in the pull request that updates the framework, and groups the packages of MSTest, those of xUnit.net v3, and
-  NUnit with NUnitLite.
+  NUnit with NUnitLite. A test framework with a package must have a central version in `Directory.Packages.props`.
+- **The lint reports a repository without a package**, for which it could compare nothing.
 - **The family templates fit a repository without a TUnit adapter.** The `NuGet.config` of the smoke test is written for
   each smoke test project, and the documentation site covers every package.
 
 ### Changed
 
 - The core suite and the adapter suite run in one step, `Test suites`, with a group in the log for each project and
-  framework. The jobs have the same names, so no ruleset changes.
+  framework. The jobs of `package-ci.yml` have the same names, so no ruleset of a package repository changes.
+- The .NET versions can be on any of the requirements lines of a README. Each such line had to name them, which a README with
+  a line per test framework cannot do well.
+- The dependency minimum gate checks no dependency on another package of the same build. It only left out the core package.
 - The README sample project is in a folder per test framework: `tests/.readme-samples/TUnit/`.
 - `package-docs.yml` builds the one solution file of the repository, whatever its name.
 

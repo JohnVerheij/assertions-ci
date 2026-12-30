@@ -196,6 +196,15 @@ class RepositoryInfoTests(_Repo):
         _write(self.root, "src/DemoAssertions.Analyzers/DemoAssertions.Analyzers.csproj", "<Project />")
         self.assertEqual(fs.package_name(self.root), "DemoAssertions")
 
+    def test_package_name_without_a_core_is_that_of_an_adapter(self):
+        with tempfile.TemporaryDirectory() as root:
+            _write(root, "src/DemoAssertions.Analyzers/DemoAssertions.Analyzers.csproj",
+                   "<Project><PropertyGroup><IsPackable>false</IsPackable></PropertyGroup></Project>")
+            _write(root, "src/Tool.Demo/Tool.Demo.csproj", "<Project />")
+            self.assertIsNone(fs.package_name(root))
+            _write(root, "src/DemoAssertions.Xunit.Aot/DemoAssertions.Xunit.Aot.csproj", "<Project />")
+            self.assertEqual(fs.package_name(root), "DemoAssertions")
+
     def test_packages_are_the_projects_that_pack(self):
         self.assertEqual(fs.packages(self.root, "DemoAssertions"), BOTH)
         _write(self.root, "src/DemoAssertions.NUnit/DemoAssertions.NUnit.csproj", "<Project />")
@@ -213,6 +222,13 @@ class RepositoryInfoTests(_Repo):
         for name in ("DemoAssertions.NUnit.SmokeTest", "DemoAssertions.NUnit.Tests"):
             _write(self.root, f"tests/{name}/{name}.csproj", "<Project />")
         self.assertEqual(fs.smoke_tests(self.root, "DemoAssertions"), ["DemoAssertions.NUnit.SmokeTest", DEMO_SMOKE])
+
+    def test_tested_frameworks_have_a_test_project_or_a_smoke_test(self):
+        self.assertEqual(fs.tested_frameworks(self.root, "DemoAssertions"), set())
+        for name in ("DemoAssertions.Tests", "DemoAssertions.NUnit.Tests", "DemoAssertions.MSTest.SmokeTest",
+                     "DemoAssertions.Xunit.Aot.Tests", "DemoAssertions.TUnit.SnapshotTests", "OtherAssertions.TUnit.Tests"):
+            _write(self.root, f"tests/{name}/{name}.csproj", "<Project />")
+        self.assertEqual(fs.tested_frameworks(self.root, "DemoAssertions"), {"NUnit", "MSTest", "Xunit.Aot"})
 
     def test_pin_read_from_ci_yml(self):
         self.assertEqual(fs.assertions_ci_pin(self.root), PIN)
@@ -398,7 +414,7 @@ class MainTests(_Repo):
         with tempfile.TemporaryDirectory() as empty:
             code, out = self.run_main(empty)
         self.assertEqual(code, 1)
-        self.assertIn("has no src/<Package>.TUnit", out)
+        self.assertIn(fs.NO_PACKAGE, out)
 
     def test_default_root_is_the_current_directory(self):
         cwd = os.getcwd()

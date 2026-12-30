@@ -647,6 +647,13 @@ class LayoutTests(_Base):
             ".github/workflows/ci.yml: input has-core of package-ci.yml is false, for the projects in src and tests it is true",
             ".github/workflows/ci.yml: input adapters of package-ci.yml is NUnit TUnit, for the projects in src and tests it is TUnit"])
 
+    def test_a_test_project_without_a_smoke_test_is_flagged(self):
+        self.assertEqual(self.repo(projects=("src/DemoAssertions", "src/DemoAssertions.TUnit", "tests/DemoAssertions.Tests",
+                                             "tests/DemoAssertions.TUnit.Tests", "tests/DemoAssertions.TUnit.SnapshotTests",
+                                             "tests/DemoAssertions.Xunit.Aot.Tests")), [
+            ".github/workflows/ci.yml: input test-frameworks of package-ci.yml is empty (the default), "
+            "for the projects in src and tests it is Xunit.Aot"])
+
     def test_what_another_check_reports_is_not_flagged(self):
         self.assertEqual(self.repo("      adapters: ${{ vars.ADAPTERS }}\n"), [])
         self.assertEqual(self.repo("      adapters: {}\n"), [])
@@ -670,15 +677,28 @@ class LayoutTests(_Base):
         issue = (".github/workflows/release.yml: input adapters of package-publish is TUnit (the default), "
                  "for the projects in src and tests it is MSTest Xunit.Aot")
         self.assertEqual(self.publish(f"      - name: Publish\n        {self.USES}{self.WITH}"), [issue])
-        self.assertEqual(self.publish(f"      - name: Publish\n        {self.USES}      - name: Next\n{self.WITH}"), [issue])
+        self.assertEqual(self.publish(f"      - name: Publish\n        {self.USES}        env:\n          with:\n{self.WITH}"), [issue])
+        self.assertEqual(self.publish(f"      # package-publish checks the tag\n      - {self.USES}{self.WITH}"), [issue])
 
     def test_a_publish_step_for_another_core_is_flagged(self):
         self.assertEqual(self.publish(f"      - {self.USES}{self.WITH}          adapters: MSTest Xunit.Aot\n          has-core: 'false'\n"), [
             ".github/workflows/release.yml: input has-core of package-publish is false, for the projects in src and tests it is true"])
 
+    def test_an_expression_in_a_publish_step_is_flagged(self):
+        step = f"      - {self.USES}{self.WITH}          adapters: ${{{{ vars.ADAPTERS }}}}\n"
+        self.assertEqual(self.publish(step), [
+            ".github/workflows/release.yml: input adapters of package-publish is an expression; write the value itself"])
+
     def test_a_publish_step_that_cannot_be_read_is_flagged(self):
-        self.assertEqual(self.publish(f"      - {self.USES}        with:\n          adapters: {{}}\n"), [
-            f".github/workflows/release.yml: {fl.UNREADABLE_PUBLISH}"])
+        step = f"      - {self.USES}{self.WITH}"
+        for name, steps in (("a flow value", f"      - {self.USES}        with:\n          adapters: {{}}\n"),
+                            ("no with", f"      - name: Publish\n        {self.USES}      - name: Next\n{self.WITH}"),
+                            ("with above uses", f"      - name: Publish\n{self.WITH}        {self.USES}"),
+                            ("a quoted key", step.replace("uses:", '"uses":')),
+                            ("a value on the next line", step.replace("uses: ", "uses:\n          ")),
+                            ("two calls", step * 2)):
+            with self.subTest(name):
+                self.assertEqual(self.publish(steps), [f".github/workflows/release.yml: {fl.UNREADABLE_PUBLISH}"])
 
 
 class SpellingTests(_Base):
@@ -848,6 +868,16 @@ class ReadmeFactsTests(_Base):
             "README.md: no 'xUnit.net v3 X.Y.Z or later' line (the xUnit.net v3 minimum)",
             "src/CoreAssertions.Xunit.Aot/README.md: xUnit.net v3 minimum 4.0.3 differs from the central xUnit.net v3 version 4.0.4"])
 
+    def test_a_test_framework_with_a_package_and_no_central_version_is_flagged(self):
+        readme = "MSTest 4.5.3 or later"
+        self.assertEqual(self.core_repo(readme, MSTest=readme), [
+            "Directory.Packages.props: no version of MSTest.TestFramework, the minimum of CoreAssertions.MSTest"])
+
+    def test_a_missing_readme_is_flagged_for_any_adapter(self):
+        self.core_repo("", Other="")
+        os.remove(os.path.join(self.dir, "src", "CoreAssertions.Other", "README.md"))
+        self.assertEqual(fl.lint_readme_facts(self.dir, "CoreAssertions"), ["src/CoreAssertions.Other/README.md: missing"])
+
     def test_a_project_example_has_the_sdk_of_the_minimum(self):
         self.CENTRAL = '<Project><ItemGroup><PackageVersion Include="MSTest.TestFramework" Version="4.5.3" /></ItemGroup></Project>'
         example = 'MSTest 4.5.3 or later\n```xml\n<Project Sdk="MSTest.Sdk/%s">\n</Project>\n```\n'
@@ -878,11 +908,10 @@ class ReadmeFactsTests(_Base):
     def test_missing_root_readme_flagged(self):
         self.assertTrue(_matches(self.repo(root_readme=None), "README.md: missing"))
 
-    def test_no_props_skips_the_floor_check(self):
-        self.assertEqual(self.repo(root_readme="TUnit 9.9.9 or later", props=None), [])
-
-    def test_props_without_tunit_skips_the_floor_check(self):
-        self.assertEqual(self.repo(root_readme="TUnit 9.9.9 or later", props="<Project />"), [])
+    def test_an_adapter_without_the_central_version_of_tunit_flagged(self):
+        issue = "Directory.Packages.props: no version of TUnit, the minimum of GrpcAssertions.TUnit"
+        self.assertEqual(self.repo(root_readme="TUnit 9.9.9 or later", props=None), [issue])
+        self.assertEqual(self.repo(root_readme="TUnit 9.9.9 or later", props="<Project />"), [issue])
 
     def test_family_list_missing_sibling_flagged(self):
         readme = "TUnit 1.83.0 or later\n" + FAMILY_LIST.replace("- TimeAssertions.TUnit", "")
@@ -974,7 +1003,17 @@ class FrameworkTests(_Base):
         _write(self.dir, "tests/A/A.csproj", FRAMEWORKS_CSPROJ.format("net10.0"))
         self.assertEqual(fl.lint_frameworks(self.dir, "CoreAssertions"), [
             "tests/A/A.csproj: target frameworks net10.0 differ from net10.0;net11.0 of src/CoreAssertions/CoreAssertions.csproj",
-            "src/CoreAssertions.NUnit/README.md: no .NET badge (img.shields.io/badge/.NET-...) naming 10.0 | 11.0"])
+            "src/CoreAssertions.NUnit/README.md: no .NET badge (img.shields.io/badge/.NET-...) naming 10.0 | 11.0",
+            "src/CoreAssertions.NUnit/README.md: no requirements line names a .NET version (the packages target 10.0 | 11.0)"])
+
+    def test_the_minimum_of_any_test_framework_makes_a_requirements_line(self):
+        for line in ("MSTest 4.5.3 or later on .NET 10", "NUnit 5.1.0 or later on .NET 10", "xUnit.net v3 4.0.4 or later, .NET 10"):
+            with self.subTest(line):
+                self.assertEqual(self.repo(requirements=line)[0],
+                                 "README.md: the requirements line names .NET 10, the packages target .NET 10, 11")
+
+    def test_one_of_the_requirements_lines_names_the_versions(self):
+        self.assertEqual(self.repo(requirements="- TUnit 1.83.0 or later\n\n**Requirements:** .NET 10 or .NET 11."), [])
 
     def roslyn(self, body: str) -> list[str]:
         """Lint a repository with one more project, src/A/A.csproj, that targets netstandard2.0 and has the given body
@@ -1115,7 +1154,12 @@ class FrameworkTests(_Base):
 
     def test_required_requirements_line_without_net_version_flagged(self):
         issues = self.repo(requirements="**Requirements:** TUnit 1.83.0 or later.")
-        self.assertTrue(_matches(issues, "README.md: the requirements line names no .NET version"))
+        self.assertEqual(issues, [f"{name}: no requirements line names a .NET version (the packages target 10.0 | 11.0)"
+                                  for name in ("README.md", "src/GrpcAssertions.TUnit/README.md")])
+
+    def test_required_readme_without_a_requirements_line_flagged(self):
+        issues = self.repo(requirements="Works with .NET 10 and .NET 11.")
+        self.assertTrue(_matches(issues, "README.md: no requirements line names a .NET version"))
         self.assertEqual(len(issues), 2)
 
     def test_core_requirements_line_is_checked_when_it_names_a_version(self):
@@ -1153,7 +1197,22 @@ class FrameworkTests(_Base):
 class MainTests(_Base):
     def test_conforming_repo_exits_zero(self):
         _write(self.dir, "CHANGELOG.md", VALID)
-        self.assertEqual(fl.main(["family_lint.py", self.dir]), 0)
+        _write(self.dir, "README.md", NET_BADGE.format("11.0") + "\nNUnit 5.1.0 or later on .NET 11")
+        _write(self.dir, "src/DemoAssertions.NUnit/README.md", NET_BADGE.format("11.0") + "\nNUnit 5.1.0 or later on .NET 11")
+        _write(self.dir, "src/DemoAssertions.NUnit/DemoAssertions.NUnit.csproj", 
+               FRAMEWORKS_CSPROJ.format("net11.0").replace("<Project>", "<Project><PropertyGroup><Version>1.1.0</Version></PropertyGroup>"))
+        _write(self.dir, "SECURITY.md", SECURITY.replace("0.4", "1.1"))
+        _write(self.dir, "Directory.Packages.props", '<PackageVersion Include="NUnit" Version="5.1.0" />')
+        with mock.patch.object(fl.family_sync, "check", return_value=[]) as check:
+            self.assertEqual(fl.main(["family_lint.py", self.dir]), 0)
+        check.assert_called_once_with(self.dir, "DemoAssertions")
+
+    def test_a_repository_without_a_package_exits_one(self):
+        _write(self.dir, "CHANGELOG.md", VALID)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = fl.main(["family_lint.py", self.dir])
+        self.assertEqual((code, out.getvalue()), (1, f"FAIL (1 issue(s)):\n  - {fl.family_sync.NO_PACKAGE}\n"))
 
     def test_other_inputs_in_the_release_exit_one(self):
         _write(self.dir, ".github/workflows/ci.yml", CI)
@@ -1217,11 +1276,10 @@ class CoverageEdgeTests(_Base):
                          ["src/GrpcAssertions.TUnit/README.md: missing"])
 
     def test_runs_as_a_program(self):
-        _write(self.dir, "CHANGELOG.md", VALID)
         with mock.patch.object(sys, "argv", ["family_lint.py", self.dir]), \
                 contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as raised:
             runpy.run_path(fl.__file__, run_name="__main__")
-        self.assertEqual(raised.exception.code, 0)
+        self.assertEqual(raised.exception.code, 1)   # a folder without a package
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

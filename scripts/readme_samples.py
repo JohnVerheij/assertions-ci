@@ -4,10 +4,10 @@
 Usage: readme_samples.py <package> <version> <projects> [<repo root>]
 
 <projects> has a line per smoke test project: its name (<Package>.<test framework>.SmokeTest) and its target frameworks. For
-each it writes tests/.readme-samples/<test framework>/ (not committed): ReadmeSamples.csproj with the SDK and the package
-references of the smoke test project, the packages of this repository at the packed version, implicit usings and nullable
-reference types on, as in a consumer's project; and one generated file per sample. The NuGet.config of the smoke tests goes to
-tests/.readme-samples/. `dotnet build` on a project then compiles every sample, and a nullable warning in one is an error.
+each it writes tests/.readme-samples/<test framework>/ (not committed): ReadmeSamples.csproj with the SDK, the package
+references (not those for its native publish only), OutputType and EnableNUnitRunner of the smoke test project, the packages of
+this repository at the packed version, implicit usings and nullable reference types on, as in a consumer's project; and one
+generated file per sample. The NuGet.config of the smoke tests goes to tests/.readme-samples/. `dotnet build` on a project then compiles every sample, and a nullable warning in one is an error.
 The conventions:
 - a fenced block whose info string starts with csharp, cs or c# is a sample; `csharp no-compile` opts a block out
   (pseudo code, a deliberately wrong example, an excerpt that cannot stand on its own), and a block inside a block quote
@@ -20,6 +20,7 @@ The conventions:
   into the body of an async method of that class. A line inside an open string, comment, bracket, or an unfinished
   statement or declaration stays with the line before it. A sample with a file-scoped namespace compiles as a file of
   its own, its namespace prefixed with the sample's (so two samples may declare the same types);
+- the samples of a test framework are one assembly, so an assembly attribute that an earlier sample has is left out;
 - tests/ReadmeSamples.Prelude.cs, when present, declares what samples use without declaring it themselves: types in
   namespace ReadmeSamples, and members of `public partial class Prelude` there, which every wrapping class derives from;
   tests/ReadmeSamples.Prelude.<test framework>.cs does so for one test framework;
@@ -46,6 +47,8 @@ SMOKE_SUFFIX = ".SmokeTest"
 # executable, and NUnit runs as one with this property.
 COPIED_PROPERTIES = ("OutputType", "EnableNUnitRunner")
 DEFAULT_SDK = "Microsoft.NET.Sdk"
+# The condition of what only the native publish of the smoke test needs.
+NATIVE_RE = re.compile(r"'\$\(PublishAot\)'\s*==\s*'true'", re.IGNORECASE)
 PRELUDE = "ReadmeSamples.Prelude"
 LANGUAGES = ("csharp", "cs", "c#")
 OPT_OUT = "no-compile"
@@ -104,7 +107,10 @@ class Part:
 
     def is_open(self) -> bool:
         """Whether the next line belongs to this part whatever it starts with: a declaration with only attributes so far,
-        or any part whose last line of code ends in neither ; nor } (a call chain, an assignment, an argument list)."""
+        or any part whose last line of code ends in neither ; nor } (a call chain, an assignment, an argument list). An
+        attribute of the assembly belongs to no declaration: it ends with its last bracket."""
+        if self.kind == "assembly":
+            return False
         if self.kind != "statements" and self.only_attributes:
             return True
         return bool(self.last_code) and not self.last_code.endswith((";", "}"))
@@ -186,7 +192,8 @@ def _nesting(code: str) -> int:
 
 
 def parts_of(sample: Sample) -> 'tuple[list[tuple[int, str]], list[Part], int | None]':
-    """The leading using and preprocessor directives, the parts, and the index of a file-scoped namespace line."""
+    """The leading using and preprocessor directives, the parts, and the index of a file-scoped namespace line, which ends
+    the parts: only assembly attributes can stand before it."""
     usings: 'list[tuple[int, str]]' = []
     parts: list[Part] = []
     current: 'Part | None' = None
@@ -201,7 +208,7 @@ def parts_of(sample: Sample) -> 'tuple[list[tuple[int, str]], list[Part], int | 
         leading = leading and not stripped
         continues = continues or (stripped.startswith("#") and current is not None)
         if not continues and stripped and FILE_SCOPED_NAMESPACE_RE.match(stripped):
-            return usings, [], index
+            return usings, parts, index
         if continues and current is not None:
             pass  # the line continues the current part
         elif not stripped:
@@ -248,9 +255,23 @@ def _emit(sample: Sample, part: Part) -> list[str]:
     return [_line(sample, part.start)] + part.lines + ["#line default"]
 
 
-def render(sample: Sample, number: int) -> str:
-    """The generated C# file of one sample."""
+def _without_repeated(parts: list[Part], seen: set[str]) -> list[Part]:
+    """The parts without the assembly attributes in `seen`, to which it adds the others."""
+    kept = []
+    for part in parts:
+        text = " ".join(" ".join(part.lines).split())
+        if part.kind == "assembly" and text in seen:
+            continue
+        if part.kind == "assembly":
+            seen.add(text)
+        kept.append(part)
+    return kept
+
+
+def render(sample: Sample, number: int, assembly_attributes: 'set[str] | None' = None) -> str:
+    """The generated C# file of one sample. `assembly_attributes` holds those of the samples before it."""
     usings, parts, file_scoped = parts_of(sample)
+    parts = _without_repeated(parts, set() if assembly_attributes is None else assembly_attributes)
     # The compiler turns nullable off in a generated file, whatever the project says.
     out = ["// <auto-generated/>", f"// Sample {number} of {sample.readme}, written by readme_samples.py.",
            "#nullable enable"]
@@ -261,7 +282,9 @@ def render(sample: Sample, number: int) -> str:
         prefix = f"ReadmeSamples.Sample{number:03}."
         rest.lines = [FILE_SCOPED_NAMESPACE_RE.sub(lambda m: f"{m.group(1)}namespace {prefix}{m.group(2)};",
                                                    sample.lines[file_scoped], count=1)] + sample.lines[file_scoped + 1:]
-        return "\n".join(out + _emit(sample, rest)) + "\n"
+        for part in parts + [rest]:
+            out += _emit(sample, part)
+        return "\n".join(out) + "\n"
     for part in parts:
         if part.kind == "assembly":
             out += _emit(sample, part)
@@ -300,11 +323,14 @@ def _both(group_condition: 'str | None', item_condition: 'str | None') -> 'str |
 def package_references(smoke_project: ET.Element, package: str, version: str) -> 'list[tuple[str | None, str, str]]':
     """The smoke project's package references as (framework condition, name, version), the packages of this repository at the
     packed version. A condition on the target framework, on the item or its item group, is kept (both, when both have one):
-    the smoke project gives a dependency a version per framework that way (dpfa Proj0028 puts it on the group)."""
+    the smoke project gives a dependency a version per framework that way (dpfa Proj0028 puts it on the group). What only the
+    native publish of the smoke test needs is left out."""
     references = []
     for group in smoke_project.iter("ItemGroup"):
         group_condition = _framework_condition(group.get("Condition"))
         for item in group.findall("PackageReference"):
+            if any(NATIVE_RE.search(element.get("Condition", "")) for element in (group, item)):
+                continue
             name = item.get("Include", "")
             condition = _both(group_condition, _framework_condition(item.get("Condition")))
             own = name == package or name.startswith(f"{package}.")
@@ -410,7 +436,8 @@ def write(root: str, package: str, version: str, tests: dict[str, str]) -> 'tupl
         smoke = os.path.join(root, "tests", name)
         chosen = [sample for sample in samples if sample.compiles_in(framework, tests)]
         counts[framework] = len(chosen)
-        files = {f"Sample{number:03}.g.cs": render(sample, number) for number, sample in enumerate(chosen, 1)}
+        attributes: set[str] = set()
+        files = {f"Sample{number:03}.g.cs": render(sample, number, attributes) for number, sample in enumerate(chosen, 1)}
         files["Prelude.g.cs"] = "// <auto-generated/>\nnamespace ReadmeSamples\n{\npublic partial class Prelude\n{\n}\n}\n"
         files["ReadmeSamples.csproj"] = project(ET.parse(os.path.join(smoke, f"{name}.csproj")).getroot(), package, version,
                                                 target_frameworks, framework)
