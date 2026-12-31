@@ -21,8 +21,9 @@ The conventions:
   into the body of an async method of that class. A line inside an open string, comment, bracket, or an unfinished
   statement or declaration stays with the line before it. A sample with a file-scoped namespace compiles as a file of
   its own, its namespace prefixed with the sample's (so two samples may declare the same types);
-- the samples of a test framework are one assembly, so an assembly attribute that an earlier sample has is left out. One
-  under another #if, or with a name that is another using alias, is another attribute;
+- the samples of a test framework are one assembly, so an assembly attribute that an earlier sample has is left out, and a
+  using that only this attribute misses shows in the first of those samples only. Comments and spaces do not count, but the
+  same text under another #if, or with a name that is another using alias, is another attribute;
 - tests/ReadmeSamples.Prelude.cs, when present, declares what samples use without declaring it themselves: types in
   namespace ReadmeSamples, and members of `public partial class Prelude` there, which every wrapping class derives from;
   tests/ReadmeSamples.Prelude.<test framework>.cs does so for one test framework;
@@ -51,7 +52,7 @@ SMOKE_SUFFIX = ".SmokeTest"
 COPIED_PROPERTIES = ("OutputType", "EnableNUnitRunner")
 DEFAULT_SDK = "Microsoft.NET.Sdk"
 # The properties that mean the same in the generated project: a build there is never a native publish.
-SHARED_PROPERTY_RE = re.compile(r"\$\((?:TargetFramework\w*|PublishAot)\)", re.IGNORECASE)
+SHARED_PROPERTY_RE = re.compile(r"TargetFramework|PublishAot", re.IGNORECASE)
 PRELUDE = "ReadmeSamples.Prelude"
 LANGUAGES = ("csharp", "cs", "c#")
 OPT_OUT = "no-compile"
@@ -65,8 +66,11 @@ TYPE_RE = re.compile(r"^((public|internal|private|protected|file|sealed|static|a
 # An access modifier, or readonly (never the start of a statement): a field, property, method or constructor.
 MEMBER_RE = re.compile(r"^(public|private|protected|internal|static\s+readonly|readonly)\b")
 ASSEMBLY_ATTRIBUTE_RE = re.compile(r"^\[\s*(assembly|module)\s*:")
+NAMESPACE_RE = re.compile(r"^\s*namespace\s+((\w+)[\w.]*)")
 FILE_SCOPED_NAMESPACE_RE = re.compile(r"^(\s*)namespace\s+([\w.]+)\s*;")
 CODE = ("code",)
+COMMENT = ("comment",)
+VERBATIM = ("verbatim",)
 
 
 class UnclosedFence(ValueError):
@@ -93,18 +97,28 @@ class Sample:
 
 
 class Part:
-    """A run of sample lines that compiles in one place: a type, a member or statements. `last_code` is its last line
-    of code (literals and comments removed) and `only_attributes` whether every line of code so far is an attribute,
-    which together tell whether the part has ended."""
+    """A run of sample lines that compiles in one place: a type, a member or statements. `numbers` has the index of each line
+    in the sample, as a comment between two lines can be left out. `last_code` is its last line of code (literals and comments
+    removed) and `only_attributes` whether every line of code so far is an attribute, which together tell whether the part has
+    ended."""
 
-    def __init__(self, kind: str, start: int):
+    def __init__(self, kind: str, start: int, lines: Iterable[str] = ()):
         self.kind = kind
         self.start = start
-        self.lines: list[str] = []
+        self.lines = list(lines)
+        self.numbers = list(range(start, start + len(self.lines)))
         self.last_code = ""
         self.only_attributes = True
 
-    def add(self, line: str, code: str) -> None:
+    def cut(self, index: int, kind: str) -> 'Part':
+        """Takes the lines from an index on away, as a part of their own."""
+        rest = Part(kind, self.numbers[index])
+        rest.lines, self.lines = self.lines[index:], self.lines[:index]
+        rest.numbers, self.numbers = self.numbers[index:], self.numbers[:index]
+        return rest
+
+    def add(self, index: int, line: str, code: str) -> None:
+        self.numbers.append(index)
         self.lines.append(line)
         if code and not code.startswith("#"):
             self.last_code = code
@@ -121,38 +135,53 @@ class Part:
         return bool(self.last_code) and not self.last_code.endswith((";", "}"))
 
 
-def _code(line: str, state: tuple) -> 'tuple[str, tuple]':
-    """The code of a line, without comments and literals, and the state the line ends in: code, or inside a /* comment,
-    a verbatim string or a raw string (with its number of quotes), which can all span lines."""
-    out, index = [], 0
+def _pieces(line: str, state: tuple) -> 'tuple[list[tuple[str, str]], tuple]':
+    """The pieces of a line, each with its kind: code, comment or literal. And the state the line ends in: code, or inside a
+    /* comment, a verbatim string or a raw string (with its number of quotes), which can all span lines."""
+    pieces, index = [], 0
     while index < len(line):
-        if state[0] == "comment":
-            end = line.find("*/", index)
-            index, state = (len(line), state) if end < 0 else (end + 2, CODE)
-        elif state[0] == "verbatim":
-            end = _verbatim_end(line, index)
+        start, kind = index, "literal"
+        if state != CODE:
+            kind = "comment" if state == COMMENT else kind
+            end = _open_end(line, index, state)
             index, state = (len(line), state) if end < 0 else (end, CODE)
-        elif state[0] == "raw":
-            end = line.find('"' * state[1], index)
-            index, state = (len(line), state) if end < 0 else (end + state[1], CODE)
         elif line.startswith("//", index):
-            break
+            kind, index = "comment", len(line)
         elif line.startswith("/*", index):
-            index, state = index + 2, ("comment",)
+            kind, index, state = "comment", index + 2, COMMENT
         elif line[index] == '"':
-            quotes = len(line[index:]) - len(line[index:].lstrip('"'))
-            if quotes >= 3:
-                index, state = index + quotes, ("raw", quotes)
-            elif "@" in line[max(0, index - 2):index]:
-                index, state = index + 1, ("verbatim",)
-            else:
-                index = _regular_end(line, index)
+            index, state = _string_start(line, index)
         elif line[index] == "'":
             index = _regular_end(line, index)
         else:
-            out.append(line[index])
-            index += 1
-    return "".join(out), state
+            kind, index = "code", index + 1
+        pieces.append((kind, line[start:index]))
+    return pieces, state
+
+
+def _code(line: str, state: tuple) -> 'tuple[str, tuple]':
+    """The code of a line, without comments and literals, and the state the line ends in."""
+    pieces, state = _pieces(line, state)
+    return "".join(text for kind, text in pieces if kind == "code"), state
+
+
+def _open_end(line: str, start: int, state: tuple) -> int:
+    """The index after the end of the comment or string that is open at `start`, or -1 when that is not on this line."""
+    if state == VERBATIM:
+        return _verbatim_end(line, start)
+    close = "*/" if state == COMMENT else '"' * state[1]
+    end = line.find(close, start)
+    return end if end < 0 else end + len(close)
+
+
+def _string_start(line: str, start: int) -> 'tuple[int, tuple]':
+    """The index after the first quotes of a string that can span lines, or after a regular string, and the state there."""
+    quotes = len(line[start:]) - len(line[start:].lstrip('"'))
+    if quotes >= 3:
+        return start + quotes, ("raw", quotes)
+    if "@" in line[max(0, start - 2):start]:
+        return start + 1, VERBATIM
+    return _regular_end(line, start), CODE
 
 
 def _verbatim_end(line: str, start: int) -> int:
@@ -226,9 +255,9 @@ def parts_of(sample: Sample) -> 'tuple[list[tuple[int, str]], list[Part], int | 
                 parts.append(current)
         if current.kind == "member" and current.only_attributes and TYPE_RE.match(stripped):
             current.kind = "type"
-        current.add(line, stripped)
+        current.add(index, line, stripped)
         nesting += _nesting(stripped)
-    return usings, parts, None
+    return usings, _with_open_if(parts), None
 
 
 def samples_of(readme: str, text: str, source: 'str | None' = None) -> 'tuple[list[Sample], int]':
@@ -257,7 +286,11 @@ def _line(sample: Sample, index: int) -> str:
 
 
 def _emit(sample: Sample, part: Part) -> list[str]:
-    return [_line(sample, part.start)] + part.lines + ["#line default"]
+    out = []
+    for previous, number, line in zip([None, *part.numbers], part.numbers, part.lines):
+        # A comment before a line can be left out, but only where the line starts something new, so #line can stand there.
+        out += [line] if previous is not None and number == previous + 1 else [_line(sample, number), line]
+    return out + ["#line default"]
 
 
 def _branch(lines: list[str]) -> 'tuple[tuple[str, str], ...]':
@@ -273,28 +306,67 @@ def _branch(lines: list[str]) -> 'tuple[tuple[str, str], ...]':
     return tuple(branch)
 
 
+def _with_open_if(parts: list[Part]) -> list[Part]:
+    """The parts, with an #if behind the last assembly attribute moved to the next part when it ends there. The attributes stand
+    in front of the namespace, which would be under that #if too."""
+    out = []
+    for part, after in zip(parts, [*parts[1:], None]):
+        out.append(part)
+        if part.kind == "assembly" and after is not None and after.kind != "assembly":
+            opened: list[int] = []
+            for index, line in enumerate(part.lines):
+                match = BRANCH_RE.match(line)
+                if match and match.group(1) == "if":
+                    opened.append(index)
+                elif match and match.group(1) == "endif":
+                    opened = opened[:-1]
+            if opened:
+                out.append(part.cut(opened[0], after.kind))
+    return out
+
+
+def _attribute_text(lines: list[str]) -> str:
+    """The text of an attribute without comments, and without spaces and line breaks outside its literals."""
+    out, state = [], CODE
+    for line in lines:
+        pieces, state = _pieces(line, state)
+        out += ["".join(text.split()) if kind == "code" else text for kind, text in pieces if kind != "comment"]
+        if state not in (CODE, COMMENT):
+            out.append("\n")
+    return "".join(out)
+
+
 def _without_repeated(sample: Sample, usings: 'list[tuple[int, str]]', parts: list[Part], seen: set[tuple]) -> list[Part]:
-    """The parts without the assembly attributes in `seen`, to which it adds the others. The same text is another attribute under
-    another #if, and when a name in it is another alias. The directives after an attribute stay, as one can end an #if that
-    started before it."""
+    """The parts without the assembly attributes in `seen`, those of earlier samples, to which it adds the ones of this sample.
+    The same text is another attribute under another #if, and when a name in it is another alias. The directives after an
+    attribute stay, as one can end an #if that started before it."""
     aliases = [match.groups() for _, line in usings if (match := ALIAS_RE.match(line))]
-    kept = []
+    kept, own = [], set()
     for part in parts:
         if part.kind == "assembly":
-            after = list(itertools.takewhile(lambda line: line.lstrip().startswith("#"), reversed(part.lines)))[::-1]
-            end = len(part.lines) - len(after)
-            text = " ".join(" ".join(part.lines[:end]).split())
-            words = set(re.findall(r"\w+", text))
+            end = len(part.lines) - sum(1 for _ in itertools.takewhile(lambda line: line.lstrip().startswith("#"),
+                                                                       reversed(part.lines)))
+            words = set(re.findall(r"\w+", " ".join(part.lines[:end])))
             used = tuple((name, "".join(target.split())) for name, target in aliases
                          if words & {name, name.removesuffix("Attribute")})
-            attribute = (text, used, _branch(sample.lines[:part.start]))
+            attribute = (_attribute_text(part.lines[:end]), used, _branch(sample.lines[:part.start]))
+            own.add(attribute)
             if attribute in seen:
-                part = Part(part.kind, part.start + end)
-                part.lines = after
-            seen.add(attribute)
-        if part.lines:
-            kept.append(part)
+                if end == len(part.lines):
+                    continue
+                part = part.cut(end, part.kind)
+        kept.append(part)
+    seen |= own
     return kept
+
+
+def _usings_of_attributes(sample: Sample, namespace: str, parts: list[Part]) -> list[str]:
+    """The using directives with which the assembly attributes of a sample find its types. Without a namespace a consumer's types
+    are in the global one, and here in that of the sample. A type in a namespace of the sample goes by its full name."""
+    text = "\n".join(line for part in parts if part.kind == "assembly" for line in part.lines)
+    names = [match.groups() for line in sample.lines if (match := NAMESPACE_RE.match(line))]
+    roots = {root for name, root in names if re.search(rf"(?<![\w.]){re.escape(name)}\.", text)}
+    return [f"using {namespace};", *(f"using {root} = {namespace}.{root};" for root in sorted(roots))] if text else []
 
 
 def render(sample: Sample, number: int, assembly_attributes: 'set[tuple] | None' = None) -> str:
@@ -304,20 +376,25 @@ def render(sample: Sample, number: int, assembly_attributes: 'set[tuple] | None'
     # The compiler turns nullable off in a generated file, whatever the project says.
     out = ["// <auto-generated/>", f"// Sample {number} of {sample.readme}, written by readme_samples.py.",
            "#nullable enable"]
-    for index, line in usings:
+    namespace = f"ReadmeSamples.Sample{number:03}"
+    # Behind every #if that ends here: the attributes that follow can be outside it.
+    closed = max(index for index in range(len(usings) + 1) if not _branch([line for _, line in usings[:index]]))
+    for index, line in usings[:closed]:
+        out += [_line(sample, index), line, "#line default"]
+    out += _usings_of_attributes(sample, f"global::{namespace}", parts)
+    for index, line in usings[closed:]:
         out += [_line(sample, index), line, "#line default"]
     if file_scoped is not None:
-        rest = Part("file", file_scoped)
-        prefix = f"ReadmeSamples.Sample{number:03}."
-        rest.lines = [FILE_SCOPED_NAMESPACE_RE.sub(lambda m: f"{m.group(1)}namespace {prefix}{m.group(2)};",
-                                                   sample.lines[file_scoped], count=1)] + sample.lines[file_scoped + 1:]
+        rest = Part("file", file_scoped, [
+            FILE_SCOPED_NAMESPACE_RE.sub(lambda m: f"{m.group(1)}namespace {namespace}.{m.group(2)};", sample.lines[file_scoped], count=1),
+            *sample.lines[file_scoped + 1:]])
         for part in parts + [rest]:
             out += _emit(sample, part)
         return "\n".join(out) + "\n"
     for part in parts:
         if part.kind == "assembly":
             out += _emit(sample, part)
-    out += [f"namespace ReadmeSamples.Sample{number:03}", "{"]
+    out += [f"namespace {namespace}", "{"]
     for part in parts:
         if part.kind == "type":
             out += _emit(sample, part)

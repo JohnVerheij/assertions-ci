@@ -19,10 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **README samples per test framework.** A sample compiles against every smoke test project, and one that starts with
   ` ```csharp NUnit ` against that of NUnit only. `tests/ReadmeSamples.Prelude.<name>.cs` declares what the samples use in
   one test framework. More than one sample can have the same assembly attribute, and a file-scoped namespace can follow it.
-- **The lint compares `ci.yml` with the projects**: `has-core`, `adapters` and `test-frameworks` must name what `src/` and
-  `tests/` have, as a project that they leave out would ship and run nowhere. The same for `has-core` and `adapters` of
-  `package-publish` in `release.yml`, so that a wrong one does not first show in a release. As for `package-ci.yml`, the
-  lint reports a call of `package-publish` that it cannot read, and an expression in one of the two.
+- **The lint compares `ci.yml` with the projects**: `package`, `has-core`, `adapters` and `test-frameworks` must name what
+  `src/` and `tests/` have, as a project that they leave out would ship and run nowhere. The same for the first three in the
+  call of `package-publish` in `release.yml`, so that a wrong one does not first show in a release. As for `package-ci.yml`, the
+  lint reports a call of `package-publish` that it cannot read, and an expression in one of those inputs.
 - **The lint knows MSTest, NUnit and xUnit.net v3**: the first package tag, and the minimum in the READMEs, as in
   `NUnit 5.1.0 or later` or `<Project Sdk="MSTest.Sdk/4.5.3">`, against the central version. The Renovate preset updates
   those lines in the pull request that updates the framework, and groups the packages of MSTest, those of xUnit.net v3, and

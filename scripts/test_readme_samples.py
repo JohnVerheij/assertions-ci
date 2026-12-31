@@ -231,6 +231,20 @@ class PartsTests(unittest.TestCase):
         self.assertEqual(parts, [("statements", 2, ["var a = 1;"])])
 
 
+    def test_an_if_after_the_last_assembly_attribute_goes_to_the_next_part(self):
+        _, parts, _ = _kinds("[assembly: A]", "#if X", "[assembly: B(", "#if Y", "    1,", "#endif", "    2)]", "#endif", "// c", "#if X",
+                             "#if Y", "class T { }", "#endif", "#endif")
+        self.assertEqual(parts, [("assembly", 0, ["[assembly: A]", "#if X"]),
+                                 ("assembly", 2, ["[assembly: B(", "#if Y", "    1,", "#endif", "    2)]", "#endif"]),
+                                 ("type", 9, ["#if X", "#if Y"]), ("type", 11, ["class T { }", "#endif", "#endif"])])
+
+    def test_an_if_that_ends_behind_an_assembly_attribute_stays(self):
+        for lines in (("#if X", "#endif"), ("#region R", "#endregion"), ("#else",)):
+            with self.subTest(lines=lines):
+                _, parts, _ = _kinds("[assembly: A]", *lines, "await Run();")
+                self.assertEqual([(kind, start) for kind, start, _ in parts], [("assembly", 0), ("statements", len(lines) + 1)])
+
+
 class RenderTests(unittest.TestCase):
     def test_statements_compile_in_an_async_method(self):
         text = rs.render(_sample("using X;", "await Run();"), 3)
@@ -296,6 +310,43 @@ class RenderTests(unittest.TestCase):
         self.assertIn('#line 10 "README.md"\n#if NET10_0\n#line default\n#line 13 "README.md"\n#endif\n#region R\n#line default\n'
                       '#line 16 "README.md"\n#endregion\n#line default\nnamespace ', second)
         self.assertNotIn("assembly", second)
+
+    def test_comments_and_spaces_in_a_repeated_assembly_attribute_do_not_count(self):
+        seen = set()
+        texts = [rs.render(_sample(*lines), 1, seen) for lines in (
+            ('[assembly: A("a // b", 1)] // once',), ('[assembly:A("a // b",1)]',), ("[assembly: A( // the name", '    "a // b", /* the', "    number */ 1)]"),
+            ('[assembly: A("a // c", 1)]',), ('[assembly: A("a  // b", 1)]',), ('[assembly: A(@"a', 'b")]',), ('[assembly: A(@"a', '', 'b")]',))]
+        self.assertEqual(["[assembly" in text for text in texts], [True, False, False, True, True, True, True])
+
+    def test_an_assembly_attribute_twice_in_one_sample_stays(self):
+        seen = set()
+        self.assertEqual(rs.render(_sample("[assembly: A]", "[assembly: A]"), 1, seen).count("[assembly: A]"), 2)
+        self.assertNotIn("[assembly: A]", rs.render(_sample("[assembly: A]", "[assembly: A]"), 2, seen))
+
+    def test_an_assembly_attribute_finds_the_types_of_its_sample(self):
+        attribute = "[assembly: A(typeof(%s))]"
+        for lines, expected in (
+            ((attribute % "T", "class T { }"), []),
+            ((attribute % "My.Tests.T", "namespace My.Tests;", "class T { }"), ["using My = global::ReadmeSamples.Sample002.My;"]),
+            ((attribute % "My.Tests.T", "namespace My.Tests", "{", "class T { }", "}"), ["using My = global::ReadmeSamples.Sample002.My;"]),
+            ((attribute % "My.Other", "namespace My.Tests;"), []),
+            ((attribute % "Your.My.Tests.T", "namespace My.Tests;"), []),
+        ):
+            with self.subTest(lines=lines):
+                text = rs.render(_sample("using X;", *lines), 2)
+                usings = [line for line in text.split("\n") if line.startswith("using ")]
+                self.assertEqual(usings, ["using X;", "using global::ReadmeSamples.Sample002;", *expected])
+        self.assertNotIn("using", rs.render(_sample("class T { }"), 1))
+
+    def test_the_using_of_an_assembly_attribute_is_outside_an_open_if(self):
+        text = rs.render(_sample("#if X", "using X;", "#endif", "using Y;", "#if Z", "using Z;", "[assembly: A]", "#endif"), 1)
+        lines = [line for line in text.split("\n") if line.startswith(("using", "#if", "#endif", "[assembly"))]
+        self.assertEqual(lines, ["#if X", "using X;", "#endif", "using Y;", "using global::ReadmeSamples.Sample001;", "#if Z", "using Z;",
+                                 "[assembly: A]", "#endif"])
+
+    def test_a_line_after_a_comment_that_is_left_out_has_its_own_number(self):
+        text = rs.render(_sample("public int A => 1;", "// between", "", "#endregion", "#nullable enable"), 1)
+        self.assertIn('#line 10 "README.md"\npublic int A => 1;\n#line 13 "README.md"\n#endregion\n#nullable enable\n#line default', text)
 
     def test_an_assembly_attribute_under_another_condition_is_another_one(self):
         samples = ((), ("#if NET10_0",), ("  # if  NET10_0",), ("#if NET10_0", "#else"), ("#if NET11_0", "#elif NET10_0"),
@@ -385,6 +436,13 @@ class ProjectTests(unittest.TestCase):
                           (native.replace("==", "!="), "NUnit3TestAdapter", "6.3.0")])
         self.assertIn(f'  <ItemGroup Condition="{native}">\n    <PackageReference Include="NUnitLite" Version="5.1.0" />\n  </ItemGroup>',
                       rs.project(smoke, "Demo", "1.2.3", "net10.0", "NUnit"))
+
+    def test_a_condition_can_use_the_target_framework_in_any_way(self):
+        for condition in ("$(TargetFramework.StartsWith('net10'))", "'$(targetframework)' == 'net10.0'", "'$( TargetFramework )' == 'net10.0'",
+                          "$([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net11.0'))", "'$(PublishAot.ToLower())' == 'true'"):
+            with self.subTest(condition=condition):
+                smoke = ET.fromstring(f'<Project><ItemGroup Condition="{condition}"><PackageReference Include="Lib" Version="1.0.0" /></ItemGroup></Project>')
+                self.assertEqual(rs.package_references(smoke, "Demo", "1.2.3"), [(condition, "Lib", "1.0.0")])
 
     def test_group_and_item_framework_conditions_both_apply(self):
         net10 = "'$(TargetFramework)' == 'net10.0'"

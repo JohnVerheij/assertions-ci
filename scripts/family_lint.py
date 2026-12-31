@@ -9,7 +9,7 @@ Checks, each exit 1 on a violation:
 - every src/**/*.csproj has the same <Version>, in the form 1.2.0 or 1.2.0-preview.1, and CHANGELOG.md has no newer one;
 - src/ has a project of a package;
 - ci.yml and release.yml give package-ci.yml the same inputs, except release, and the inputs that say what the repository has
-  (has-core, adapters, test-frameworks) name its projects, also those of package-publish;
+  (package, has-core, adapters, test-frameworks) name its projects, also those of package-publish;
 - every src/**/*.csproj <PackageTags> follows the two-variant order;
 - American English: no known British spellings in tracked text files (a word list; release history and snapshot
   baselines excepted);
@@ -55,7 +55,7 @@ WITH_RE = re.compile(r" *with:(?: +#.*)?$")
 INPUT_RE = re.compile(r""" *(?P<name>[a-z0-9-]+): +(?:(?P<block>[|][+-]?)|(?P<quote>['"])(?P<quoted>[^'"#\\]*)(?P=quote)"""
                       r"""|(?P<plain>[\w./$][^'"#]*?))(?: +#.*)?$""")
 # The inputs that say what a repository has, with their defaults.
-LAYOUT_DEFAULTS = {"has-core": "true", "adapters": "TUnit", "test-frameworks": ""}
+LAYOUT_DEFAULTS = {"package": "", "has-core": "true", "adapters": "TUnit", "test-frameworks": ""}
 # What a boolean input can be written as.
 BOOLEANS = ("true", "True", "TRUE", "false", "False", "FALSE")
 UNREADABLE_CALL = ("the inputs of package-ci.yml cannot be read; call it once, write the keys of its job and of with: without "
@@ -179,20 +179,22 @@ def lint_changelog(path: str) -> list[str]:
 
 class TestFramework(NamedTuple):
     """A test framework with packages of its own: the first tag of such a package, how a README names the framework, the
-    dependency whose central version is the minimum of the package, and the MSBuild SDK with that version, when it has one."""
+    dependency whose central version is the minimum of the package, the package with that version that a test project has when it
+    is another one, and the MSBuild SDK with that version, when it has one."""
     tag: str
     title: str
     dependency: str
+    test_dependency: str = ""
     sdk: str = ""
 
 
 # By the name in the name of the package, as in the input adapters of package-ci.yml.
 TEST_FRAMEWORKS = {
     "TUnit": TestFramework("tunit", "TUnit", "TUnit"),
-    "MSTest": TestFramework("mstest", "MSTest", "MSTest.TestFramework", "MSTest.Sdk"),
+    "MSTest": TestFramework("mstest", "MSTest", "MSTest.TestFramework", "MSTest", "MSTest.Sdk"),
     "NUnit": TestFramework("nunit", "NUnit", "NUnit"),
-    "Xunit": TestFramework("xunit", "xUnit.net v3", "xunit.v3.extensibility.core"),
-    "Xunit.Aot": TestFramework("xunit", "xUnit.net v3", "xunit.v3.extensibility.core.aot"),
+    "Xunit": TestFramework("xunit", "xUnit.net v3", "xunit.v3.extensibility.core", "xunit.v3"),
+    "Xunit.Aot": TestFramework("xunit", "xUnit.net v3", "xunit.v3.extensibility.core.aot", "xunit.v3.aot"),
 }
 
 def lint_tags(csproj: str) -> list[str]:
@@ -357,9 +359,10 @@ def _floor_issues(root: str, package: str) -> list[str]:
     out = [f"{name}: missing" for name, there in readmes.items() if not there]
     for name, framework in TEST_FRAMEWORKS.items():
         required = _required_readmes(package, [name]) if name in adapters else set()
-        if framework.dependency in central:
+        version = central.get(framework.dependency) or central.get(framework.test_dependency)
+        if version:
             for readme in (name for name, there in readmes.items() if there):
-                out += _readme_floor_issues(root, readme, framework, central[framework.dependency], readme in required)
+                out += _readme_floor_issues(root, readme, framework, version, readme in required)
         elif required:
             out.append(f"Directory.Packages.props: no version of {framework.dependency}, the minimum of {package}.{name}")
     # xUnit.net has two packages with one minimum, so the README of the repository can be reported for both.
@@ -472,7 +475,7 @@ def lint_layout(root: str, package: str) -> list[str]:
     has the same inputs, and lint_workflows reports a call that cannot be read and an expression."""
     shipped = family_sync.packages(root, package)
     adapters = set(_adapters(root, package))
-    there = {"has-core": {"true" if package in shipped else "false"}, "adapters": adapters,
+    there = {"package": {package}, "has-core": {"true" if package in shipped else "false"}, "adapters": adapters,
              "test-frameworks": family_sync.tested_frameworks(root, package) - adapters}
     try:
         out = _layout_issues("ci.yml", PACKAGE_CI, _package_ci_inputs(os.path.join(root, ".github", "workflows", "ci.yml")), there)
@@ -493,9 +496,9 @@ def _layout_issues(file: str, called: str, inputs: 'dict[str, str] | None', ther
     out = []
     for name, expected in there.items() if inputs is not None else ():
         value = inputs.get(name, LAYOUT_DEFAULTS[name])
-        # The words of the value, also of a block value, which has more lines.
-        given = set(re.findall(r"[\w.]+", value))
-        if "${{" not in value and given != expected:
+        # The names, as package_layout.sh splits them; those of a block value are below its |. A boolean can be in quotes.
+        given = value.split("\n", 1)[-1].strip("'").split()
+        if "${{" not in value and sorted(given) != sorted(expected):
             out.append(f".github/workflows/{file}: input {name} of {called} is {_listed(given)}"
                        f"{'' if name in inputs else ' (the default)'}, for the projects in src and tests it is {_listed(expected)}")
     return out

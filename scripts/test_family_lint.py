@@ -641,6 +641,15 @@ class LayoutTests(_Base):
         self.assertEqual(self.repo("      adapters: Xunit.Aot MSTest\n      test-frameworks: NUnit\n", self.MORE), [])
         self.assertEqual(self.repo("      adapters: |\n        MSTest\n        Xunit.Aot\n      test-frameworks: NUnit\n", self.MORE), [])
 
+    def test_names_that_package_layout_does_not_take_are_flagged(self):
+        for value, shown in (("MSTest, Xunit.Aot", "MSTest, Xunit.Aot"), ("MSTest,Xunit.Aot", "MSTest,Xunit.Aot"),
+                             ("MSTest-Xunit.Aot", "MSTest-Xunit.Aot"), ("MSTest Xunit.Aot MSTest", "MSTest MSTest Xunit.Aot"),
+                             ("|\n        - MSTest\n        - Xunit.Aot", "- - MSTest Xunit.Aot")):
+            with self.subTest(value=value):
+                self.assertEqual(self.repo(f"      adapters: {value}\n      test-frameworks: NUnit\n", self.MORE),
+                                 [f".github/workflows/ci.yml: input adapters of package-ci.yml is {shown}, for the projects in src and tests "
+                                  "it is MSTest Xunit.Aot"])
+
     def test_a_tab_between_two_names_is_fine(self):
         for value in ("MSTest\tXunit.Aot", "|\n        MSTest\tXunit.Aot"):
             with self.subTest(value=value):
@@ -694,6 +703,11 @@ class LayoutTests(_Base):
     def test_a_publish_step_for_another_core_is_flagged(self):
         self.assertEqual(self.publish(f"      - {self.USES}{self.WITH}          adapters: MSTest Xunit.Aot\n          has-core: 'false'\n"), [
             ".github/workflows/release.yml: input has-core of package-publish is false, for the projects in src and tests it is true"])
+
+    def test_a_publish_step_for_another_package_is_flagged(self):
+        named = self.WITH.replace("package: Demo", "package: Other") + "          adapters: MSTest Xunit.Aot\n"
+        self.assertEqual(self.publish(f"      - {self.USES}{named}"), [
+            ".github/workflows/release.yml: input package of package-publish is OtherAssertions, for the projects in src and tests it is DemoAssertions"])
 
     def test_an_expression_in_a_publish_step_is_flagged(self):
         step = f"      - {self.USES}{self.WITH}          adapters: ${{{{ vars.ADAPTERS }}}}\n"
@@ -895,6 +909,14 @@ class ReadmeFactsTests(_Base):
         self.assertEqual(self.core_repo(example % "4.5.3", MSTest=example % "4.5.3"), [])
         self.assertEqual(self.core_repo(example % "4.5.3", MSTest=example % "4.5.2"), [
             "src/CoreAssertions.MSTest/README.md: MSTest.Sdk 4.5.2 differs from the central MSTest version 4.5.3"])
+
+    def test_a_test_framework_without_a_package_has_the_version_of_the_test_projects(self):
+        for name, title in (("xunit.v3", "xUnit.net v3"), ("xunit.v3.aot", "xUnit.net v3"), ("MSTest", "MSTest")):
+            with self.subTest(name=name):
+                self.CENTRAL = f'<Project><ItemGroup><PackageVersion Include="{name}" Version="4.0.4" /></ItemGroup></Project>'
+                self.assertEqual(self.core_repo(f"{title} 4.0.4 or later"), [])
+                self.assertEqual(self.core_repo(f"{title} 3.1.0 or later"),
+                                 [f"README.md: {title} minimum 3.1.0 differs from the central {title} version 4.0.4"])
 
     def test_a_test_framework_without_a_package_is_checked_where_it_is_named(self):
         self.assertEqual(self.core_repo("TUnit 1.90.0 or later"),

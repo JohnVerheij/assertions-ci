@@ -94,8 +94,8 @@ quotes, each input on a line of its own (a value of more lines as a `|` block), 
 call per file. It reports a call in another YAML form, as a difference could then go unseen, and an expression
 (`${{ ... }}`) as a value: that can be another one in a release, also when both files have the same expression. Only the
 `uses:` line of the call and comment lines may name `package-ci.yml`, and when one of the two files has a call, the other one
-must have one too. The lint also compares `has-core`, `adapters` and `test-frameworks` with the projects in `src/` and
-`tests/`, as a project that they leave out would ship and run nowhere, and the `has-core` and `adapters` of
+must have one too. The lint also compares `package`, `has-core`, `adapters` and `test-frameworks` with the projects in `src/`
+and `tests/`, as a project that they leave out would ship and run nowhere, and the `package`, `has-core` and `adapters` of
 `package-publish`, which fails a release with other packages than those.
 
 ### Repository contract
@@ -192,9 +192,10 @@ Every project of a repository lists the target frameworks of the TUnit adapter (
 one), except a Roslyn component: a source generator or analyzer that ships inside a package, which targets
 `netstandard2.0`, the target the C# compiler loads it from. A project is one when its last unconditioned declaration of
 the property, in an unconditioned property group directly under the project, is
-`<IsRoslynComponent>true</IsRoslynComponent>`. The `.NET` badge and every requirements line of every README (a line with
-the `**Requirements:**` label, a line that starts with a plain `Requirements:`, or a line with `TUnit X.Y.Z or later`)
-name exactly those .NET versions (the root README and the one of every adapter must have both). `family_lint.py` checks
+`<IsRoslynComponent>true</IsRoslynComponent>`. The `.NET` badge of every README names exactly those .NET versions, and so
+does each of its requirements lines that names one: a line with the `**Requirements:**` label, a line that starts with a
+plain `Requirements:`, or a line with the minimum of a test framework, such as `NUnit 5.1.0 or later`. The root README and
+the one of every adapter must have the badge and at least one such line. `family_lint.py` checks
 this, so a framework added to the projects but not to a README fails the lint. Per framework, the .NET release gate
 below checks that no shipped runtime, ASP.NET Core or extensions package comes from a newer .NET release.
 
@@ -292,8 +293,10 @@ The conventions:
   it starts with. A sample with a file-scoped namespace compiles as a file of its own, its namespace prefixed with the
   sample's, so two samples may declare the same types.
 - An assembly attribute, such as `[assembly: Parallelize]`, stands in front of the namespace. The samples of a test
-  framework are one assembly, so one that an earlier sample has is left out: every README can show a complete file. The
-  same text under another `#if`, or with a name that is another `using` alias, is another attribute.
+  framework are one assembly, so one that an earlier sample has is left out: every README can show a complete file. A
+  missing `using` for it then shows in the first of those samples only. Comments and spaces do not count, but the same
+  text under another `#if`, or with a name that is another `using` alias, is another attribute. An attribute that needs a
+  type from a namespace of its own sample gives the full name, as in `typeof(MyApp.Tests.DatabaseFixture)`.
 - `tests/ReadmeSamples.Prelude.cs` declares what the samples use without declaring it: global usings, types in
   namespace `ReadmeSamples`, and fields or helpers of `public partial class Prelude` there, from which every wrapping
   class derives. A field `protected FakeLogCollector collector = new();` serves every sample that uses `collector`.
@@ -311,7 +314,7 @@ always match the pinned version. `family_sync.py --write` writes the callers (se
 
 | Workflow | Caller needs | What it runs |
 | --- | --- | --- |
-| `package-lint.yml` | `contents: read` | `scripts/family_lint.py`: the CHANGELOG format (with an `[unreleased]` link that compares from the newest version), the same `<Version>`, once, in all projects under `src/`, in the form `1.2.0` or `1.2.0-preview.1` and not behind the CHANGELOG, the same inputs for `package-ci.yml` in `ci.yml` and `release.yml` (except `release`), with a `has-core`, `adapters` and `test-frameworks` that fit the projects, as those of `package-publish` must, the `<PackageTags>` order, known British spellings in the tracked text files (a word list, not a dictionary), the README facts (the minimum of a test framework in every README, as in `TUnit 1.95.10 or later`, and the version of `MSTest.Sdk` in a project example equal its central version; the README of the TUnit adapter names every sibling package; the first `SECURITY.md` supported-versions row is the current `X.Y.x` line), the target frameworks (every project lists those of the TUnit adapter, or of the core without one, a Roslyn component `netstandard2.0`, and the .NET badge and requirements line of every README name the same .NET versions), `family_sync.py`'s template check, and typos with the family dictionary (`typos/family.toml`; a line ending in a `spellchecker:disable-line` comment is skipped) |
+| `package-lint.yml` | `contents: read` | `scripts/family_lint.py`: the CHANGELOG format (with an `[unreleased]` link that compares from the newest version), the same `<Version>`, once, in all projects under `src/`, in the form `1.2.0` or `1.2.0-preview.1` and not behind the CHANGELOG, the same inputs for `package-ci.yml` in `ci.yml` and `release.yml` (except `release`), with a `package`, `has-core`, `adapters` and `test-frameworks` that fit the projects, as those of `package-publish` must, the `<PackageTags>` order, known British spellings in the tracked text files (a word list, not a dictionary), the README facts (the minimum of a test framework in every README, as in `TUnit 1.95.10 or later`, and the version of `MSTest.Sdk` in a project example equal its central version; the README of the TUnit adapter names every sibling package; the first `SECURITY.md` supported-versions row is the current `X.Y.x` line), the target frameworks (every project lists those of the TUnit adapter, or of the core without one, a Roslyn component `netstandard2.0`, and the .NET badge and requirements line of every README name the same .NET versions), `family_sync.py`'s template check, and typos with the family dictionary (`typos/family.toml`; a line ending in a `spellchecker:disable-line` comment is skipped) |
 | `package-docs.yml` | input `package`; `contents: read`, `pages: write`, `id-token: write` | Build, Markdown pages from the repository files, `scripts/docs_linkcheck.py`, docfx, and on pushes the GitHub Pages deployment |
 | `package-codeql.yml` | `contents: read`, `security-events: write`, `actions: read` | CodeQL for C# (the shipped projects, built) and the workflows, `security-extended` queries, `codeql/package-config.yml` |
 | `package-zizmor.yml` | `contents: read`, `actions: read` | zizmor on the repository's workflows, blocking on any finding |
