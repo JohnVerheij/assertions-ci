@@ -15,8 +15,8 @@ import readme_samples as rs
 Q = '"' * 3  # the delimiter of a raw string literal
 
 
-def _sample(*lines, first_line=10):
-    return rs.Sample("README.md", first_line, list(lines))
+def _sample(*lines, first_line=10, symbols=()):
+    return rs.Sample("README.md", first_line, list(lines), symbols=symbols)
 
 
 def _kinds(*lines):
@@ -185,16 +185,19 @@ class PartsTests(unittest.TestCase):
         self.assertEqual(sample.lines, ["    ", "     ", "        ", "     using Z;     ", "           int e = 1; // f /* g", "", ""])
         self.assertEqual(rs.parts_of(sample)[0], [(3, "using Z;")])
 
+    def test_a_directive_behind_a_comment_stays_for_the_compiler(self):
+        self.assertEqual(_sample("/* a */ #define X", "/* b", "*/ #nullable enable // c").lines, ["/* a */ #define X", "    ", "*/ #nullable enable // c"])
+
     def test_a_block_comment_that_never_ends_stays_for_the_compiler(self):
         text = rs.render(_sample("class T { }", "", "/* a", "b"), 1)
         self.assertIn('#line 12 "README.md"\n/* a\nb\n', text)
 
-    def test_every_branch_of_an_if_has_its_own_braces(self):
-        for lines in (("#if X", "class A {", "#else", "class A : B {", "#endif", "}"), ("class A {", "#if X", "}", "#elif Y", "int a; }", "#else", "}", "#endif")):
-            with self.subTest(lines=lines):
-                _, parts, _ = _kinds(*lines, "public int X => 1;")
-                self.assertEqual([(kind, start) for kind, start, _ in parts], [("type", lines.index(next(x for x in lines if "class" in x))),
-                                                                               ("member", len(lines))])
+    def test_only_the_lines_that_compile_have_parts(self):
+        lines = ("#if X", "class A {", "#else", "#endif", "public int P => 1;", "#if X", "}", "#endif", "Run();")
+        _, parts, _ = _kinds(*lines)
+        self.assertEqual([(kind, start) for kind, start, _ in parts], [("member", 4), ("statements", 8)])
+        _, parts, _ = rs.parts_of(_sample(*lines, symbols=["X"]))
+        self.assertEqual([(part.kind, part.start) for part in parts], [("type", 1), ("statements", 8)])
 
     def test_a_block_comment_between_declarations_is_dropped(self):
         _, parts, _ = _kinds("class A { }", "/* one", "two */ class B { }")
@@ -262,11 +265,11 @@ class PartsTests(unittest.TestCase):
 
 
     def test_a_directive_belongs_to_the_part_before_it(self):
-        _, parts, _ = _kinds("[assembly: A]", "#if X", "[assembly: B(", "#if Y", "    1,", "#endif", "    2)]", "#endif", "// c", "#if X",
-                             "class T { }", "#endif")
-        self.assertEqual(parts, [("assembly", 0, ["[assembly: A]", "#if X"]),
-                                 ("assembly", 2, ["[assembly: B(", "#if Y", "    1,", "#endif", "    2)]", "#endif", "#if X"]),
-                                 ("type", 10, ["class T { }", "#endif"])])
+        _, parts, _ = _kinds("[assembly: A]", "#line 5", "[assembly: B(", "#pragma warning disable X", "    2)]", "#nullable enable", "// c",
+                             "class T { }", "#nullable disable")
+        self.assertEqual(parts, [("assembly", 0, ["[assembly: A]", "#line 5"]),
+                                 ("assembly", 2, ["[assembly: B(", "#pragma warning disable X", "    2)]", "#nullable enable"]),
+                                 ("type", 7, ["class T { }", "#nullable disable"])])
 
 
 class RenderTests(unittest.TestCase):
@@ -360,53 +363,43 @@ class RenderTests(unittest.TestCase):
                 self.assertEqual(usings, ["using X;", "using global::ReadmeSamples.Sample002;", *expected])
         self.assertNotIn("using", rs.render(_sample("class T { }"), 1))
 
-    def test_an_if_is_complete_in_every_place(self):
-        text = rs.render(_sample("#if X // c", "using X;", "[assembly: A]", "#elif Y", "class T { }", "// c", "", "#else", "int a = 1;", "#endif"), 1)
-        self.assertEqual(text.split("\n")[3:-1], [
-            '#line 10 "README.md"', "#if X // c", "using X;", "#endif", "#line default", "using global::ReadmeSamples.Sample001;",
-            '#line 11 "README.md"', "#if X", "[assembly: A]", "#elif Y", "#endif", "#line default", "namespace ReadmeSamples.Sample001", "{",
-            '#line 12 "README.md"', "#if X", "#elif Y", "class T { }", "", "", "#else", "#endif", "#line default",
+    def test_a_sample_has_the_lines_that_compile_with_its_symbols(self):
+        sample = _sample("#define Y", "#if X && Y // c", "using X;", "[assembly: A]", "class T { }", "#else", "#undef Z", "int a = 1;", "#endif")
+        self.assertEqual(rs.render(sample, 1).split("\n")[3:-1], [
+            '#line 10 "README.md"', "#if X", "#error The check of the README samples takes X as not defined, unlike this project", "#endif", "#line default",
+            '#line 10 "README.md"', "#define Y", "", "", "", "", "", "#undef Z", "#line default", "namespace ReadmeSamples.Sample001", "{",
             "public partial class Sample : global::ReadmeSamples.Prelude", "{", "public async global::System.Threading.Tasks.Task RunAsync()", "{",
-            '#line 15 "README.md"', "#if X", "#elif Y", "#else", "int a = 1;", "#endif", "#line default", "}", "}", "}"])
+            '#line 17 "README.md"', "int a = 1;", "", "#line default", "}", "}", "}"])
+        self.assertEqual(rs.render(sample.with_symbols({"X"}), 1).split("\n")[3:-1], [
+            '#line 10 "README.md"', "#if !X", "#error The check of the README samples takes X as defined, unlike this project", "#endif", "#line default",
+            '#line 10 "README.md"', "#define Y", "", "using X;", "#line default", "using global::ReadmeSamples.Sample001;",
+            '#line 13 "README.md"', "[assembly: A]", "#line default", "namespace ReadmeSamples.Sample001", "{",
+            '#line 14 "README.md"', "class T { }", "#line default", "}"])
 
-    def test_a_using_of_an_assembly_attribute_has_the_condition_of_its_namespace(self):
-        attribute = "[assembly: A(typeof(My.T))]"
-        file, my = "using global::ReadmeSamples.Sample001;", "using My = global::ReadmeSamples.Sample001.My;"
-        block = ("namespace My", "{", "}")
-        for lines, expected in (
-            (("#if X", attribute, "namespace My;", "class T { }", "#endif"), ["#if (X)", file, "#endif", "#if (X)", my, "#endif"]),
-            (("#if X", attribute, *block, "#endif"), [file, "#if (X)", my, "#endif"]),
-            ((attribute, "#if X", "#if Z", "#endif", "#elif Y || Z", *block, "#else", "#if Z", *block, "#endif", "#endif"),
-             [file, "#if !(X) && (Y || Z) || !(X) && !(Y || Z) && (true) && (Z)", my, "#endif"]),
-            ((attribute, "#if X", *block, "#endif", *block), [file, my]),
-            ((attribute, 'class C { string s = @"', "namespace My", '"; } // My.T'), [file]),
-        ):
-            with self.subTest(lines=lines):
-                text = rs.render(_sample(*lines), 1).split("\n")
-                start = text.index(expected[0])
-                self.assertEqual(text[start:start + len(expected)], expected)
-                self.assertNotIn(my, text[start + len(expected):] + ([] if my in expected else text))
+    def test_with_symbols_keeps_the_rest_of_the_sample(self):
+        sample = rs.Sample("README.md", 5, ["#if A", "a", "#endif"], "C:/README.md", ["NUnit"]).with_symbols(["A"])
+        self.assertEqual((sample.readme, sample.first_line, sample.lines, sample.source, sample.words),
+                         ("README.md", 5, ["", "a", ""], "C:/README.md", {"nunit"}))
 
-    def test_a_directive_without_its_if_stays_for_the_compiler(self):
-        text = rs.render(_sample("#else", "[assembly: A]", "#elif X", "#endif"), 1)
-        self.assertIn('#line 10 "README.md"\n#else\n#line default\n', text)
-        self.assertIn('#line 11 "README.md"\n[assembly: A]\n#elif X\n#endif\n#line default\n', text)
-
-    def test_a_define_under_an_if_is_an_error(self):
-        for lines, error in ((("#define A", "#if A", "#endif", "#undef B"), False), (("#if !A", "#define A"), True), (("#if A", "#else", "# undef A"), True)):
-            with self.subTest(lines=lines):
-                text = rs.render(_sample(*lines, "class T { }", "#endif"), 1)
-                self.assertEqual((rs.NO_DEFINE in text.split("\n"), lines[-1] in text.split("\n")), (error, not error))
+    def test_the_symbols_of_a_target_framework_are_those_of_the_sdk(self):
+        # What `dotnet build -c Release` of the .NET 11 SDK passes to the compiler for net10.0.
+        net10 = ("TRACE;RELEASE;NET;NET10_0;NETCOREAPP;NET5_0_OR_GREATER;NET6_0_OR_GREATER;NET7_0_OR_GREATER;NET8_0_OR_GREATER;NET9_0_OR_GREATER;"
+                 "NET10_0_OR_GREATER;NETCOREAPP1_0_OR_GREATER;NETCOREAPP1_1_OR_GREATER;NETCOREAPP2_0_OR_GREATER;NETCOREAPP2_1_OR_GREATER;"
+                 "NETCOREAPP2_2_OR_GREATER;NETCOREAPP3_0_OR_GREATER;NETCOREAPP3_1_OR_GREATER").split(";")
+        self.assertEqual(rs.symbols_of("net10.0"), set(net10))
+        self.assertEqual(rs.symbols_of("net11.0"), {*net10, "NET11_0", "NET11_0_OR_GREATER"} - {"NET10_0"})
+        self.assertEqual(rs.symbols_of("net10.0-windows"), set(net10))
+        for other in ("net48", "netstandard2.0", "netcoreapp3.1"):
+            self.assertEqual(rs.symbols_of(other), {"TRACE", "RELEASE"})
 
     def test_a_line_that_is_left_out_is_empty(self):
         text = rs.render(_sample("public int A => 1;", "// between", "", "#nullable enable"), 1)
         self.assertIn('#line 10 "README.md"\npublic int A => 1;\n\n\n#nullable enable\n#line default', text)
 
-    def test_an_assembly_attribute_under_another_condition_is_another_one(self):
-        samples = ((), ("/*", "#if X", "*/"), ("#if NET10_0",), ("  # if  NET10_0 // c",), ("#if NET10_0", "#else"), ("#if NET11_0", "#elif NET10_0"),
-                   ("#if NET10_0", "#endif"), ("#if NET11_0", "#else", "#endif", "#if NET10_0"), ("#endif",), ("#nullable enable",))
-        self.assertEqual(['[assembly: A("x")]' in text for text in self.attributes(*samples)],
-                         [True, False, True, False, True, True, False, False, False, False])
+    def test_an_assembly_attribute_counts_only_where_it_compiles(self):
+        samples = (("#define X", "#if !X", '[assembly: A("x")]', "#endif"), ("#if !X", '[assembly: A("x")]', "#endif"), ('[assembly: A("x")]',))
+        seen = set()
+        self.assertEqual(['[assembly: A("x")]' in rs.render(_sample(*lines), 1, seen) for lines in samples], [False, True, False])
 
     def test_file_scoped_namespace_is_a_file_of_its_own_with_a_prefix(self):
         text = rs.render(_sample("using X;", "namespace My; // tests", "public class T { }"), 1)
@@ -526,6 +519,7 @@ class ProjectTests(unittest.TestCase):
         self.assertIn("<WarningsAsErrors>$(WarningsAsErrors);nullable</WarningsAsErrors>", text)
         self.assertIn("<TargetFrameworks>net10.0;net11.0</TargetFrameworks>", text)
         self.assertIn('<PackageReference Include="TUnit" Version="1.83.0" />', text)
+        self.assertIn('    <Compile Include="*.g.cs" />\n    <Compile Include="./$(TargetFramework)/*.g.cs" />\n', text)
         for name in ("ReadmeSamples.Prelude.cs", "ReadmeSamples.Prelude.TUnit.cs"):
             self.assertIn(f"""<Compile Include="../../{name}" Condition="Exists('../../{name}')" />\n""", text)
 
@@ -556,11 +550,22 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(rs.write(self.root, "Demo", "1.2.3", {"TUnit": "net10.0"}), ({"TUnit": 2}, 1))
         output = os.path.join(self.root, "tests", ".readme-samples")
         self.assertEqual(sorted(os.listdir(output)), ["NuGet.config", "TUnit"])
-        self.assertEqual(sorted(os.listdir(os.path.join(output, "TUnit"))),
-                         ["Prelude.g.cs", "ReadmeSamples.csproj", "Sample001.g.cs", "Sample002.g.cs"])
-        with open(os.path.join(output, "TUnit", "Sample001.g.cs"), encoding="utf-8") as handle:
+        self.assertEqual(sorted(os.listdir(os.path.join(output, "TUnit"))), ["Prelude.g.cs", "ReadmeSamples.csproj", "net10.0"])
+        self.assertEqual(sorted(os.listdir(os.path.join(output, "TUnit", "net10.0"))), ["Sample001.g.cs", "Sample002.g.cs"])
+        with open(os.path.join(output, "TUnit", "net10.0", "Sample001.g.cs"), encoding="utf-8") as handle:
             source = os.path.abspath(os.path.join(self.root, "README.md")).replace(os.sep, "/")
             self.assertIn(f'#line 2 "{source}"', handle.read())
+
+    def test_every_target_framework_has_its_own_files(self):
+        self.repository()
+        self.write("README.md", "```csharp\n#if NET11_0_OR_GREATER\n[assembly: A]\nNew();\n#else\nOld();\n#endif\n```\n```csharp\n[assembly: A]\n```\n")
+        rs.write(self.root, "Demo", "1.2.3", {"TUnit": "net10.0 net11.0"})
+        found = []
+        for name in ("net10.0/Sample001", "net10.0/Sample002", "net11.0/Sample001", "net11.0/Sample002"):
+            with open(os.path.join(self.root, "tests", ".readme-samples", "TUnit", *f"{name}.g.cs".split("/")), encoding="utf-8") as handle:
+                lines = handle.read().split("\n")
+            found.append([line for line in ("[assembly: A]", "New();", "Old();") if line in lines])
+        self.assertEqual(found, [["Old();"], ["[assembly: A]"], ["[assembly: A]", "New();"], []])
 
     def test_a_sample_that_names_test_frameworks_compiles_in_those_only(self):
         self.repository()
@@ -575,9 +580,10 @@ class ProjectTests(unittest.TestCase):
         def text_of(framework):
             folder = os.path.join(self.root, "tests", ".readme-samples", framework)
             text = ""
-            for file_name in sorted(os.listdir(folder)):
-                with open(os.path.join(folder, file_name), encoding="utf-8") as handle:
-                    text += handle.read()
+            for path, _, file_names in os.walk(folder):
+                for file_name in file_names:
+                    with open(os.path.join(path, file_name), encoding="utf-8") as handle:
+                        text += handle.read()
             return text
 
         for framework, calls in (("TUnit", "Every Unknown"), ("NUnit", "Every One Two Unknown"), ("Xunit.Aot", "Every Two Unknown")):

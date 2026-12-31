@@ -35,7 +35,8 @@ NOT_CLOSED = (
     ("a = \"b;\nc = 'd;\n1;", "cccc" + "lll" + "ccccc" + "lll" + "ccc"),
     ('a = "b\\', "cccc" + "lll"),
     ('@"a\n1;', "llllll"),
-    ('"""a""\n1;', "lllllllll"),
+    ('"""a""\n1;', "llllll" + "ccc"),
+    ('""" \na""\n1;', "lllllllllll"),
     ('$"{a\n1;', "lllllll"),
     # The start of a comment that never ends is code, so that nothing takes it for an empty line.
     ("a; /* b\nc", "ccccc" + "llll"),

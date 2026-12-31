@@ -24,7 +24,7 @@ build stage of a release, and a composite action for the publish stage.
 | `scripts/xmldoc_check.py`, `scripts/nuget_validation.py`, `scripts/package_files.py`, `scripts/coverage_table.py`, `scripts/readme_samples.py` | The package checks of `package-ci.yml` (see [Package checks](#package-checks)), with unit tests |
 | `scripts/package_layout.sh`, `scripts/target_frameworks.sh`, `scripts/run_suites.sh` | The names of the packages and test projects of a repository, their target frameworks, and the runs of the test projects, for `package-ci.yml` on every system (the first one also for `package-publish`), with unit tests |
 | `scripts/http_retry.py` | Reads a URL and tries again when the server is busy or the connection breaks, for `dependency_minimums.py`, `verify_tag.py` and `published_version.py`; `nuget_validation.py` uses its list of HTTP statuses that can be over in a moment; with unit tests |
-| `scripts/csharp_text.py` | Tells code, literals and comments apart in the C# of a README sample, for `readme_samples.py`, with unit tests |
+| `scripts/csharp_text.py`, `scripts/csharp_conditions.py` | Tell code, literals and comments apart in the C# of a README sample, and work out its `#if` lines, for `readme_samples.py`, with unit tests |
 | `scripts/markdown_fences.py` | Finds the fenced code blocks of a Markdown file as CommonMark does, and what each line is (code, HTML or paragraph text), for `readme_samples.py`, `docs_linkcheck.py` and `dependency_minimums.py`, with unit tests |
 | `.github/workflows/dependency-graph.yml` | Reusable workflow that submits the resolved NuGet dependencies (exact versions, transitive included) to GitHub's dependency graph |
 | `scripts/license_gate.py` | License gate used by `package-ci.yml`, with unit tests in `scripts/test_license_gate.py` |
@@ -262,8 +262,10 @@ script that version and the name and target frameworks of each smoke test projec
 VERSION=99.0.0-local.$(date +%Y%m%d%H%M%S)
 dotnet pack -c Release -o artifacts -p:Version=$VERSION
 python3 <assertions-ci>/scripts/readme_samples.py <Package> $VERSION "<Package>.TUnit.SmokeTest net10.0 net11.0"
-dotnet restore tests/.readme-samples/TUnit/ReadmeSamples.csproj --force-evaluate
-dotnet build tests/.readme-samples/TUnit/ReadmeSamples.csproj --no-restore
+for PROJECT in tests/.readme-samples/*/ReadmeSamples.csproj; do
+  dotnet restore "$PROJECT" --force-evaluate
+  dotnet build "$PROJECT" --configuration Release --no-restore
+done
 ```
 
 The restore takes the packed packages from `artifacts` through the smoke test's NuGet.config. Each pack gets its own
@@ -291,14 +293,16 @@ The conventions:
   line that starts with an attribute, an access modifier or `readonly`) into a class, and every other line, in order,
   into an async method of that class. A line inside an open string, comment or bracket, or after an unfinished
   statement or declaration (one whose last line does not end in `;` or `}`), stays with the line before it, whatever
-  it starts with. An `#if` can stand around any of these, or around the whole sample, but not around a `#define` or
-  `#undef`. A sample with a file-scoped namespace compiles as a file of its own, its namespace prefixed with the sample's,
-  so two samples may declare the same types.
+  it starts with. A sample with a file-scoped namespace compiles as a file of its own, its namespace prefixed with the
+  sample's, so two samples may declare the same types.
+- An `#if` can stand anywhere in a sample. Each target framework gets the lines that compile there, with the symbols that
+  the .NET SDK defines in a Release build and those that the sample defines itself. A symbol that the project turns out to
+  have otherwise is an error on the README line that uses it.
 - An assembly attribute, such as `[assembly: Parallelize]`, stands in front of the namespace. The samples of a test
   framework are one assembly, so one that an earlier sample has is left out: every README can show a complete file. A
   missing `using` for it then shows in the first of those samples only. Comments and spaces do not count, but the same
-  text under another `#if`, or with a name that is another `using` alias, is another attribute. An attribute that needs a
-  type from a namespace of its own sample gives the full name, as in `typeof(MyApp.Tests.DatabaseFixture)`.
+  text with a name that is another `using` alias is another attribute. An attribute that needs a type from a namespace
+  of its own sample gives the full name, as in `typeof(MyApp.Tests.DatabaseFixture)`.
 - `tests/ReadmeSamples.Prelude.cs` declares what the samples use without declaring it: global usings, types in
   namespace `ReadmeSamples`, and fields or helpers of `public partial class Prelude` there, from which every wrapping
   class derives. A field `protected FakeLogCollector collector = new();` serves every sample that uses `collector`.

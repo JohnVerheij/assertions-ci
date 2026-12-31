@@ -38,9 +38,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The .NET versions can be on any of the requirements lines of a README. Each such line had to name them, which a README with
   a line per test framework cannot do well.
 - The dependency minimum gate checks no dependency on another package of the same build. It only left out the core package.
-- The README sample project is in a folder per test framework: `tests/.readme-samples/TUnit/`.
-- A README sample can have an `#if` around any of its code, such as one type or the whole sample, but not around a `#define`
-  or `#undef`. Only a few places worked before. A `/* comment */` can stand anywhere too, also over more than one line.
+- The README sample project is in a folder per test framework, with a folder per target framework for the samples:
+  `tests/.readme-samples/TUnit/net10.0/`.
+- A README sample can have an `#if` anywhere, and each target framework gets the lines that compile there. Only a few places
+  worked before. A `/* comment */` can stand anywhere too, also over more than one line.
 - `package-docs.yml` builds the one solution file of the repository, whatever its name.
 
 ## [2.0.0] - 2026-12-26: every system by its own input, and a stricter release

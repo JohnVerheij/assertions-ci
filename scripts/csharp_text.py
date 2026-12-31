@@ -2,8 +2,8 @@
 """Tells code, literals and comments apart in C# text, for readme_samples.py.
 
 It follows the C# specification for every kind of string and comment, also for the code between the braces of an
-interpolated string, which can have strings and comments of its own. `#if` is not evaluated: text that is under a false
-condition is read as code too.
+interpolated string, which can have strings and comments of its own. Text under a false `#if` is read as code too:
+csharp_conditions.py takes that out first.
 """
 import re
 
@@ -16,12 +16,12 @@ CHARACTER_RE = re.compile(r"'(?:\\.|[^'\\\n])*'?")
 
 def kinds(text: str) -> str:
     """The kind of every character of the text, in a string of the same length."""
-    scanner = _Scanner(text)
+    scanner = Scanner(text)
     scanner.code(0, CODE)
     return "".join(scanner.kinds)
 
 
-class _Scanner:
+class Scanner:
     """Goes through the text once. Every method takes an index, marks the characters from there, and returns the next index."""
 
     def __init__(self, text: str):
@@ -87,6 +87,9 @@ class _Scanner:
         if size == 2:
             return index
         raw = size > 2
+        # A raw string has more lines when nothing stands behind its first quotes, and a verbatim one always can. In an
+        # interpolated raw one the format behind a colon can have a line break too.
+        one_line = not dollars and bool(self.text[index:self.end_of_line(index)].strip()) if raw else not verbatim
         while index < len(self.text):
             character, count = self.text[index], 1
             if character == '"':
@@ -99,9 +102,9 @@ class _Scanner:
                 if count >= dollars if raw else count % 2:
                     index = self.code(self.mark(index, index + count, LITERAL), LITERAL)
                     continue
-            elif not raw and not verbatim:
-                if character == "\n":
-                    return index
-                count = 2 if character == "\\" else 1
+            elif character == "\n" and one_line:
+                return index
+            elif character == "\\" and not raw and not verbatim:
+                count = 2
             index = self.mark(index, index + count, LITERAL)
         return index
