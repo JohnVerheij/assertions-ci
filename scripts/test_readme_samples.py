@@ -272,6 +272,37 @@ class RenderTests(unittest.TestCase):
         self.assertIn("[assembly: B]", second)
         self.assertIn("class T { }", third)
 
+    def attributes(self, *samples):
+        """The generated files of samples that end with the attribute [assembly: A("x")]."""
+        seen = set()
+        return [rs.render(_sample(*lines, '[assembly: A("x")]'), 1, seen) for lines in samples]
+
+    def test_an_assembly_attribute_with_a_name_of_another_alias_is_another_one(self):
+        for name in ("A", "AAttribute"):
+            with self.subTest(name=name):
+                files = self.attributes((f"using {name} = X.One;",), (f"using {name} = X.Two;",), (f"global using {name}=X.One;",), ())
+                self.assertEqual(['[assembly: A("x")]' in text for text in files], [True, True, False, True])
+
+    def test_an_alias_that_an_assembly_attribute_does_not_use_does_not_count(self):
+        files = self.attributes(("using B = X.One;",), ("using B = X.Two;",), ("using X;",))
+        self.assertEqual(['[assembly: A("x")]' in text for text in files], [True, False, False])
+
+    def test_the_directives_after_an_assembly_attribute_that_is_left_out_stay(self):
+        lines = ("#if NET10_0", "[assembly: A(", "    1)]", "#endif", "#region R", "[assembly: B]", "#endregion", "class T { }")
+        seen = set()
+        first, second = (rs.render(_sample(*lines), 1, seen) for _ in range(2))
+        self.assertIn('#line 11 "README.md"\n[assembly: A(\n    1)]\n#endif\n#region R\n#line default\n#line 15 "README.md"\n'
+                      '[assembly: B]\n#endregion\n#line default\nnamespace ', first)
+        self.assertIn('#line 10 "README.md"\n#if NET10_0\n#line default\n#line 13 "README.md"\n#endif\n#region R\n#line default\n'
+                      '#line 16 "README.md"\n#endregion\n#line default\nnamespace ', second)
+        self.assertNotIn("assembly", second)
+
+    def test_an_assembly_attribute_under_another_condition_is_another_one(self):
+        samples = ((), ("#if NET10_0",), ("  # if  NET10_0",), ("#if NET10_0", "#else"), ("#if NET11_0", "#elif NET10_0"),
+                   ("#if NET10_0", "#endif"), ("#if NET11_0", "#else", "#endif", "#if NET10_0"), ("#endif",), ("#nullable enable",))
+        self.assertEqual(['[assembly: A("x")]' in text for text in self.attributes(*samples)],
+                         [True, True, False, True, True, False, False, False, False])
+
     def test_file_scoped_namespace_is_a_file_of_its_own_with_a_prefix(self):
         text = rs.render(_sample("using X;", "namespace My; // tests", "public class T { }"), 1)
         self.assertIn('#line 11 "README.md"\nnamespace ReadmeSamples.Sample001.My; // tests\npublic class T { }\n'
@@ -338,7 +369,7 @@ class ProjectTests(unittest.TestCase):
                       '    <PackageReference Include="Other" Version="2.0.0" />\n  </ItemGroup>', text)
         self.assertNotIn("ArtifactsLocalFeedExists", text)
 
-    def test_references_of_the_native_publish_only_are_left_out(self):
+    def test_conditions_on_the_native_publish_are_kept(self):
         native = "'$(PublishAot)' == 'true'"
         smoke = ET.fromstring(f'''<Project>
   <ItemGroup Condition="{native}"><PackageReference Include="NUnitLite" Version="5.1.0" /></ItemGroup>
@@ -348,8 +379,12 @@ class ProjectTests(unittest.TestCase):
     <PackageReference Include="NUnit3TestAdapter" Version="6.3.0" Condition="{native.replace('==', '!=')}" />
   </ItemGroup>
 </Project>''')
+        both = f"'$(TargetFramework)' == 'net10.0' and {native.replace(' ', '')}"
         self.assertEqual(rs.package_references(smoke, "Demo", "1.2.3"),
-                         [(None, "NUnit", "5.1.0"), (None, "NUnit3TestAdapter", "6.3.0")])
+                         [(native, "NUnitLite", "5.1.0"), (None, "NUnit", "5.1.0"), (both, "Lib", "1.0.0"),
+                          (native.replace("==", "!="), "NUnit3TestAdapter", "6.3.0")])
+        self.assertIn(f'  <ItemGroup Condition="{native}">\n    <PackageReference Include="NUnitLite" Version="5.1.0" />\n  </ItemGroup>',
+                      rs.project(smoke, "Demo", "1.2.3", "net10.0", "NUnit"))
 
     def test_group_and_item_framework_conditions_both_apply(self):
         net10 = "'$(TargetFramework)' == 'net10.0'"

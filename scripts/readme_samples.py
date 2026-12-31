@@ -5,9 +5,10 @@ Usage: readme_samples.py <package> <version> <projects> [<repo root>]
 
 <projects> has a line per smoke test project: its name (<Package>.<test framework>.SmokeTest) and its target frameworks. For
 each it writes tests/.readme-samples/<test framework>/ (not committed): ReadmeSamples.csproj with the SDK, the package
-references (not those for its native publish only), OutputType and EnableNUnitRunner of the smoke test project, the packages of
-this repository at the packed version, implicit usings and nullable reference types on, as in a consumer's project; and one
-generated file per sample. The NuGet.config of the smoke tests goes to tests/.readme-samples/. `dotnet build` on a project then compiles every sample, and a nullable warning in one is an error.
+references (with their conditions on the target framework and the native publish), OutputType and EnableNUnitRunner of the
+smoke test project, the packages of this repository at the packed version, implicit usings and nullable reference types on, as
+in a consumer's project; and one generated file per sample. The NuGet.config of the smoke tests goes to tests/.readme-samples/.
+`dotnet build` on a project then compiles every sample, and a nullable warning in one is an error.
 The conventions:
 - a fenced block whose info string starts with csharp, cs or c# is a sample; `csharp no-compile` opts a block out
   (pseudo code, a deliberately wrong example, an excerpt that cannot stand on its own), and a block inside a block quote
@@ -20,7 +21,8 @@ The conventions:
   into the body of an async method of that class. A line inside an open string, comment, bracket, or an unfinished
   statement or declaration stays with the line before it. A sample with a file-scoped namespace compiles as a file of
   its own, its namespace prefixed with the sample's (so two samples may declare the same types);
-- the samples of a test framework are one assembly, so an assembly attribute that an earlier sample has is left out;
+- the samples of a test framework are one assembly, so an assembly attribute that an earlier sample has is left out. One
+  under another #if, or with a name that is another using alias, is another attribute;
 - tests/ReadmeSamples.Prelude.cs, when present, declares what samples use without declaring it themselves: types in
   namespace ReadmeSamples, and members of `public partial class Prelude` there, which every wrapping class derives from;
   tests/ReadmeSamples.Prelude.<test framework>.cs does so for one test framework;
@@ -31,6 +33,7 @@ closes. The workflow fails on 3 in every mode: GitHub and nuget.org would render
 list item or block quote that ends the block, as code.
 """
 import glob
+import itertools
 import os
 import re
 import shutil
@@ -47,14 +50,16 @@ SMOKE_SUFFIX = ".SmokeTest"
 # executable, and NUnit runs as one with this property.
 COPIED_PROPERTIES = ("OutputType", "EnableNUnitRunner")
 DEFAULT_SDK = "Microsoft.NET.Sdk"
-# The condition of what only the native publish of the smoke test needs.
-NATIVE_RE = re.compile(r"'\$\(PublishAot\)'\s*==\s*'true'", re.IGNORECASE)
+# The properties that mean the same in the generated project: a build there is never a native publish.
+SHARED_PROPERTY_RE = re.compile(r"\$\((?:TargetFramework\w*|PublishAot)\)", re.IGNORECASE)
 PRELUDE = "ReadmeSamples.Prelude"
 LANGUAGES = ("csharp", "cs", "c#")
 OPT_OUT = "no-compile"
 # The exit code for a README code block that no fence closes; package-ci.yml fails on it in report mode too.
 UNCLOSED_FENCE_EXIT = 3
 USING_RE = re.compile(r"^\s*(global\s+)?using\s+((static\s+)?[\w.:<>,\s]+|\w+\s*=\s*[^;]+)\s*;\s*(//.*)?$")
+ALIAS_RE = re.compile(r"^(?:global\s+)?using\s+(\w+)\s*=\s*([^;]+);")
+BRANCH_RE = re.compile(r"^\s*#\s*(if|elif|else|endif)\b(.*)")
 TYPE_RE = re.compile(r"^((public|internal|private|protected|file|sealed|static|abstract|partial|readonly|ref|unsafe|new)"
                      r"\s+)*(class|record|struct|interface|enum|namespace|delegate)\b")
 # An access modifier, or readonly (never the start of a statement): a field, property, method or constructor.
@@ -255,23 +260,47 @@ def _emit(sample: Sample, part: Part) -> list[str]:
     return [_line(sample, part.start)] + part.lines + ["#line default"]
 
 
-def _without_repeated(parts: list[Part], seen: set[str]) -> list[Part]:
-    """The parts without the assembly attributes in `seen`, to which it adds the others."""
+def _branch(lines: list[str]) -> 'tuple[tuple[str, str], ...]':
+    """The #if, #elif and #else directives, with their conditions, that hold for what follows these lines."""
+    branch: 'list[tuple[str, str]]' = []
+    for match in filter(None, map(BRANCH_RE.match, lines)):
+        name, condition = match.groups()
+        if name != "endif":
+            branch.append((name, " ".join(condition.split())))
+        else:
+            while branch and branch.pop()[0] != "if":
+                pass
+    return tuple(branch)
+
+
+def _without_repeated(sample: Sample, usings: 'list[tuple[int, str]]', parts: list[Part], seen: set[tuple]) -> list[Part]:
+    """The parts without the assembly attributes in `seen`, to which it adds the others. The same text is another attribute under
+    another #if, and when a name in it is another alias. The directives after an attribute stay, as one can end an #if that
+    started before it."""
+    aliases = [match.groups() for _, line in usings if (match := ALIAS_RE.match(line))]
     kept = []
     for part in parts:
-        text = " ".join(" ".join(part.lines).split())
-        if part.kind == "assembly" and text in seen:
-            continue
         if part.kind == "assembly":
-            seen.add(text)
-        kept.append(part)
+            after = list(itertools.takewhile(lambda line: line.lstrip().startswith("#"), reversed(part.lines)))[::-1]
+            end = len(part.lines) - len(after)
+            text = " ".join(" ".join(part.lines[:end]).split())
+            words = set(re.findall(r"\w+", text))
+            used = tuple((name, "".join(target.split())) for name, target in aliases
+                         if words & {name, name.removesuffix("Attribute")})
+            attribute = (text, used, _branch(sample.lines[:part.start]))
+            if attribute in seen:
+                part = Part(part.kind, part.start + end)
+                part.lines = after
+            seen.add(attribute)
+        if part.lines:
+            kept.append(part)
     return kept
 
 
-def render(sample: Sample, number: int, assembly_attributes: 'set[str] | None' = None) -> str:
+def render(sample: Sample, number: int, assembly_attributes: 'set[tuple] | None' = None) -> str:
     """The generated C# file of one sample. `assembly_attributes` holds those of the samples before it."""
     usings, parts, file_scoped = parts_of(sample)
-    parts = _without_repeated(parts, set() if assembly_attributes is None else assembly_attributes)
+    parts = _without_repeated(sample, usings, parts, set() if assembly_attributes is None else assembly_attributes)
     # The compiler turns nullable off in a generated file, whatever the project says.
     out = ["// <auto-generated/>", f"// Sample {number} of {sample.readme}, written by readme_samples.py.",
            "#nullable enable"]
@@ -307,10 +336,10 @@ def render(sample: Sample, number: int, assembly_attributes: 'set[str] | None' =
     return "\n".join(out + ["}"]) + "\n"
 
 
-def _framework_condition(condition: 'str | None') -> 'str | None':
-    """The condition when it is on the target framework (a per-framework version); None for any other condition, which
-    names the smoke project's own properties and does not apply to the generated project."""
-    return condition if condition and "TargetFramework" in condition else None
+def _shared_condition(condition: 'str | None') -> 'str | None':
+    """The condition when it is on the target framework (a per-framework version) or on the native publish; None for any other
+    condition, which names the smoke project's own properties and does not apply to the generated project."""
+    return condition if condition and SHARED_PROPERTY_RE.search(condition) else None
 
 
 def _both(group_condition: 'str | None', item_condition: 'str | None') -> 'str | None':
@@ -321,18 +350,16 @@ def _both(group_condition: 'str | None', item_condition: 'str | None') -> 'str |
 
 
 def package_references(smoke_project: ET.Element, package: str, version: str) -> 'list[tuple[str | None, str, str]]':
-    """The smoke project's package references as (framework condition, name, version), the packages of this repository at the
-    packed version. A condition on the target framework, on the item or its item group, is kept (both, when both have one):
-    the smoke project gives a dependency a version per framework that way (dpfa Proj0028 puts it on the group). What only the
-    native publish of the smoke test needs is left out."""
+    """The smoke project's package references as (condition, name, version), the packages of this repository at the packed
+    version. A condition on the target framework, on the item or its item group, is kept (both, when both have one): the smoke
+    project gives a dependency a version per framework that way (dpfa Proj0028 puts it on the group). So is one on the native
+    publish, and MSBuild then leaves out what only that needs."""
     references = []
     for group in smoke_project.iter("ItemGroup"):
-        group_condition = _framework_condition(group.get("Condition"))
+        group_condition = _shared_condition(group.get("Condition"))
         for item in group.findall("PackageReference"):
-            if any(NATIVE_RE.search(element.get("Condition", "")) for element in (group, item)):
-                continue
             name = item.get("Include", "")
-            condition = _both(group_condition, _framework_condition(item.get("Condition")))
+            condition = _both(group_condition, _shared_condition(item.get("Condition")))
             own = name == package or name.startswith(f"{package}.")
             references.append((condition, name, version if own else item.get("Version", "")))
     return references
@@ -436,7 +463,7 @@ def write(root: str, package: str, version: str, tests: dict[str, str]) -> 'tupl
         smoke = os.path.join(root, "tests", name)
         chosen = [sample for sample in samples if sample.compiles_in(framework, tests)]
         counts[framework] = len(chosen)
-        attributes: set[str] = set()
+        attributes: set[tuple] = set()
         files = {f"Sample{number:03}.g.cs": render(sample, number, attributes) for number, sample in enumerate(chosen, 1)}
         files["Prelude.g.cs"] = "// <auto-generated/>\nnamespace ReadmeSamples\n{\npublic partial class Prelude\n{\n}\n}\n"
         files["ReadmeSamples.csproj"] = project(ET.parse(os.path.join(smoke, f"{name}.csproj")).getroot(), package, version,

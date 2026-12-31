@@ -243,10 +243,10 @@ Besides the tests, `package-ci.yml` checks what a consumer gets:
 into a project, `tests/.readme-samples/<name>/` (generated, not committed), for each smoke test project
 (`tests/<Package>.<name>.SmokeTest/`), and the step builds it against the packed
 packages. The project takes the smoke test project's SDK, `OutputType`, `EnableNUnitRunner` and package references, with the
-packed version and their per-framework conditions (a dependency with a version per target framework keeps it), and turns
-implicit usings and nullable reference types on, as in a consumer's project. A package that only the native publish of the
-smoke test needs, with the condition `'$(PublishAot)' == 'true'`, is left out. A nullable warning in a sample is an error, because it breaks
-the build of a consumer that treats warnings as errors. `#line` directives map every sample line back to its README, so
+packed version, and turns implicit usings and nullable reference types on, as in a consumer's project. A reference keeps a
+condition on the target framework, so a dependency can have a version per framework, and one on `PublishAot`, so a package
+that only the native publish of the smoke test needs does not count. Any other condition is dropped. A nullable warning in a
+sample is an error, because it breaks the build of a consumer that treats warnings as errors. `#line` directives map every sample line back to its README, so
 an error names the README line. With `readme-samples: enforce` the build fails. With `report` it is a warning: the first
 ten errors as annotations on their README lines (GitHub shows ten per step) and all of them in the job summary. A code
 block that no fence closes fails the step in both modes.
@@ -292,7 +292,8 @@ The conventions:
   it starts with. A sample with a file-scoped namespace compiles as a file of its own, its namespace prefixed with the
   sample's, so two samples may declare the same types.
 - An assembly attribute, such as `[assembly: Parallelize]`, stands in front of the namespace. The samples of a test
-  framework are one assembly, so one that an earlier sample has is left out: every README can show a complete file.
+  framework are one assembly, so one that an earlier sample has is left out: every README can show a complete file. The
+  same text under another `#if`, or with a name that is another `using` alias, is another attribute.
 - `tests/ReadmeSamples.Prelude.cs` declares what the samples use without declaring it: global usings, types in
   namespace `ReadmeSamples`, and fields or helpers of `public partial class Prelude` there, from which every wrapping
   class derives. A field `protected FakeLogCollector collector = new();` serves every sample that uses `collector`.

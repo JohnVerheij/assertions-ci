@@ -205,6 +205,20 @@ class RepositoryInfoTests(_Repo):
             _write(root, "src/DemoAssertions.Xunit.Aot/DemoAssertions.Xunit.Aot.csproj", "<Project />")
             self.assertEqual(fs.package_name(root), "DemoAssertions")
 
+    def test_package_name_needs_a_project_that_packs(self):
+        for name in ("DemoAssertions", "DemoAssertions.TUnit", "DemoAssertions.NUnit"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as root:
+                _write(root, f"src/{name}/{name}.csproj",
+                       "<Project><PropertyGroup><IsPackable>false</IsPackable></PropertyGroup></Project>")
+                self.assertIsNone(fs.package_name(root))
+                _write(root, f"src/{name}/{name}.csproj", "<Project />")
+                self.assertEqual(fs.package_name(root), "DemoAssertions")
+
+    def test_a_setting_in_a_comment_does_not_count(self):
+        _write(self.root, "src/DemoAssertions/DemoAssertions.csproj",
+               "<Project>\n  <!-- An analyzer has\n  <IsPackable>false</IsPackable> -->\n</Project>")
+        self.assertEqual(fs.packages(self.root, "DemoAssertions"), BOTH)
+
     def test_packages_are_the_projects_that_pack(self):
         self.assertEqual(fs.packages(self.root, "DemoAssertions"), BOTH)
         _write(self.root, "src/DemoAssertions.NUnit/DemoAssertions.NUnit.csproj", "<Project />")

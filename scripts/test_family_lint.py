@@ -236,6 +236,12 @@ class TagTests(_Base):
     def test_valid_adapter_tags(self):
         self.assertEqual(self.csproj(self.ADAPTER, "tunit;assertions;testing;logging;dotnet;aot"), [])
 
+    def test_tags_in_a_comment_do_not_count(self):
+        path = os.path.join(self.dir, self.CORE)
+        _write(self.dir, self.CORE, "<Project><PropertyGroup>\n<!-- <PackageTags>tunit</PackageTags> -->\n"
+               "<PackageTags>assertions;testing;dotnet;aot</PackageTags>\n</PropertyGroup></Project>")
+        self.assertEqual(fl.lint_tags(path), [])
+
     def test_adapters_of_other_test_frameworks(self):
         for name, tag in (("MSTest", "mstest"), ("NUnit", "nunit"), ("Xunit", "xunit"), ("Xunit.Aot", "xunit")):
             with self.subTest(name):
@@ -635,6 +641,11 @@ class LayoutTests(_Base):
         self.assertEqual(self.repo("      adapters: Xunit.Aot MSTest\n      test-frameworks: NUnit\n", self.MORE), [])
         self.assertEqual(self.repo("      adapters: |\n        MSTest\n        Xunit.Aot\n      test-frameworks: NUnit\n", self.MORE), [])
 
+    def test_a_tab_between_two_names_is_fine(self):
+        for value in ("MSTest\tXunit.Aot", "|\n        MSTest\tXunit.Aot"):
+            with self.subTest(value=value):
+                self.assertEqual(self.repo(f"      adapters: {value}\n      test-frameworks: NUnit\n", self.MORE), [])
+
     def test_a_project_without_its_input_is_flagged(self):
         self.assertEqual(self.repo(projects=self.MORE), [
             ".github/workflows/ci.yml: input adapters of package-ci.yml is TUnit (the default), "
@@ -893,6 +904,12 @@ class ReadmeFactsTests(_Base):
     def test_floor_mismatch_flagged(self):
         issues = self.repo(root_readme="TUnit 1.81.10 or later")
         self.assertEqual(issues, ["README.md: TUnit minimum 1.81.10 differs from the central TUnit version 1.83.0"])
+
+    def test_a_central_version_in_a_comment_does_not_count(self):
+        version = '<PackageVersion Include="TUnit" Version="%s" />'
+        for props in (f"{version % '1.83.0'}<!-- {version % '1.82.0'} -->", f"<!--\n{version % '1.82.0'}\n-->{version % '1.83.0'}"):
+            with self.subTest(props=props):
+                self.assertEqual(self.repo(root_readme="TUnit 1.83.0 or later", props=props), [])
 
     def test_core_readme_floor_checked_when_present(self):
         _write(self.dir, "src/GrpcAssertions/README.md", "TUnit 1.81.16 or later")

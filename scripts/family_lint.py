@@ -196,8 +196,7 @@ TEST_FRAMEWORKS = {
 }
 
 def lint_tags(csproj: str) -> list[str]:
-    with open(csproj, encoding="utf-8") as f:
-        m = TAGS_RE.search(f.read())
+    m = TAGS_RE.search(family_sync.read_xml(csproj))
     if not m:
         return []
     tags = [t.strip() for t in m.group(1).split(";") if t.strip()]
@@ -256,7 +255,6 @@ VERSION_LINE_RE = re.compile(r"`(\d+\.\d+)\.x`")
 # An unconditional <TargetFrameworks> or <TargetFramework> element (a conditional one has an attribute, so no match;
 # commented-out elements are removed first).
 FRAMEWORKS_RE = re.compile(r"<(TargetFrameworks?)>([^<]*)</\1>")
-XML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 # A source generator or analyzer project: the C# compiler loads it, so it targets netstandard2.0, whatever the packages
 # target.
 ROSLYN_FRAMEWORKS = ["netstandard2.0"]
@@ -352,7 +350,7 @@ def _floor_issues(root: str, package: str) -> list[str]:
     """The minimum of a test framework in the READMEs against its central version. The README of its package and the one of the
     repository must be there and state it; any other one can."""
     props = os.path.join(root, "Directory.Packages.props")
-    central = dict(CENTRAL_VERSION_RE.findall(_read(props))) if os.path.isfile(props) else {}
+    central = dict(CENTRAL_VERSION_RE.findall(family_sync.read_xml(props))) if os.path.isfile(props) else {}
     adapters = _adapters(root, package)
     readmes = {name: os.path.isfile(os.path.join(root, *name.split("/")))
                for name in sorted(_required_readmes(package, adapters).union(_readmes(root)))}
@@ -455,9 +453,17 @@ def lint_workflows(root: str) -> list[str]:
                 "value than CI; write the value itself"
                 for file, inputs in zip(files, calls) for name in names if "${{" in inputs.get(name, "")]
     return computed or [
-        f".github/workflows/release.yml: input {name} of package-ci.yml is {release.get(name, 'not set') or 'empty'}, "
-        f"in ci.yml it is {ci.get(name, 'not set') or 'empty'}"
+        f".github/workflows/release.yml: input {name} of package-ci.yml is {_shown(release.get(name))}, "
+        f"in ci.yml it is {_shown(ci.get(name))}"
         for name in names if ci.get(name) != release.get(name)]
+
+
+def _shown(value: 'str | None') -> str:
+    """The value of an input in a message: a block value as its | and the list of its lines, each in quotes."""
+    if value is None:
+        return "not set"
+    block, *lines = value.split("\n")
+    return f"{block} {lines}" if lines else value or "empty"
 
 
 def lint_layout(root: str, package: str) -> list[str]:
@@ -487,7 +493,7 @@ def _layout_issues(file: str, called: str, inputs: 'dict[str, str] | None', ther
     out = []
     for name, expected in there.items() if inputs is not None else ():
         value = inputs.get(name, LAYOUT_DEFAULTS[name])
-        # The words of the value, also of a block value, which comes as a list of its lines.
+        # The words of the value, also of a block value, which has more lines.
         given = set(re.findall(r"[\w.]+", value))
         if "${{" not in value and given != expected:
             out.append(f".github/workflows/{file}: input {name} of {called} is {_listed(given)}"
@@ -552,7 +558,7 @@ def _read_inputs(lines: list[str]) -> dict[str, str]:
     """The inputs in the lines below with:. A line of a block value counts whatever it starts with, also a #. It starts with
     as many spaces as the first line of the value, or more; a comment with fewer ends the value. A boolean, which can also be
     written as True or TRUE, comes in small letters; one in quotes keeps them: it is text, and no value for a boolean input.
-    A block value comes as its | and the list of its lines, each in quotes: no other value looks like that."""
+    A block value comes as its | and its lines, with a line break before each: no other value has one."""
     inputs: dict[str, str] = {}
     name = block = ""
     values: list[str] = []
@@ -561,7 +567,7 @@ def _read_inputs(lines: list[str]) -> dict[str, str]:
         if block and _depth(line) > outer:
             outer = outer if values else _depth(line) - 1
             values.append(line.strip())
-            inputs[name] = f"{block} {values}"
+            inputs[name] = "\n".join([block, *values])
         elif _is_comment(line):
             block = ""
         else:
@@ -622,7 +628,7 @@ def _security_issues(root: str, package: str) -> list[str]:
 def project_frameworks(path: str) -> 'list[str] | None':
     """The target frameworks of a project file, in order; None when it declares none (it inherits them) or only an
     empty element."""
-    found = FRAMEWORKS_RE.search(XML_COMMENT_RE.sub("", _read(path)))
+    found = FRAMEWORKS_RE.search(family_sync.read_xml(path))
     names = [name.strip() for name in found.group(2).split(";") if name.strip()] if found else []
     return names or None
 

@@ -35,6 +35,7 @@ PACKAGES_LINE = "{{packages}}"
 PACKAGE_RE = re.compile(r"[A-Z][A-Za-z0-9]*Assertions")
 ADAPTER_RE = re.compile(rf"({PACKAGE_RE.pattern})\..+")
 NOT_PACKABLE_RE = re.compile(r"<IsPackable>\s*false\s*</IsPackable>", re.IGNORECASE)
+XML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 
 # The issue of a repository for which package_name finds nothing.
 NO_PACKAGE = "no project of a package: src/<Package>/<Package>.csproj or src/<Package>.<name>/<Package>.<name>.csproj"
@@ -59,6 +60,11 @@ ACI_PIN_RE = re.compile(r"uses: JohnVerheij/assertions-ci/\.github/workflows/pac
 def _read(path: str) -> str:
     with open(path, encoding="utf-8") as handle:
         return handle.read().replace("\r\n", "\n")
+
+
+def read_xml(path: str) -> str:
+    """The text of a project or props file without its comments: what is commented out does not count."""
+    return XML_COMMENT_RE.sub("", _read(path))
 
 
 def template_files() -> list[str]:
@@ -92,11 +98,11 @@ def read_template(rel: str) -> str:
 def package_name(root: str) -> 'str | None':
     """The package name of the repository, without the test framework: that of its TUnit adapter, from src/<Package>.TUnit/;
     without one that of its core package, from src/<Package>/; and without a core that of another adapter, from
-    src/<Package>.<name>/."""
-    names = _projects(root, "src")
+    src/<Package>.<name>/. A project that turns packing off counts for none of them."""
+    names = [name for name in _projects(root, "src") if _packs(root, name)]
     tunit = [name[: -len(TUNIT_SUFFIX)] for name in names if name.endswith(TUNIT_SUFFIX)]
     cores = [name for name in names if PACKAGE_RE.fullmatch(name)]
-    others = [match.group(1) for name in names if (match := ADAPTER_RE.fullmatch(name)) and _packs(root, name)]
+    others = [match.group(1) for name in names if (match := ADAPTER_RE.fullmatch(name))]
     return next(iter(tunit + cores + others), None)
 
 
@@ -122,7 +128,7 @@ def smoke_tests(root: str, package: str) -> list[str]:
 
 def _packs(root: str, name: str) -> bool:
     """Whether a project in src makes a package: it does not turn packing off."""
-    return not NOT_PACKABLE_RE.search(_read(os.path.join(root, "src", name, f"{name}.csproj")))
+    return not NOT_PACKABLE_RE.search(read_xml(os.path.join(root, "src", name, f"{name}.csproj")))
 
 
 def _projects(root: str, folder: str) -> list[str]:
