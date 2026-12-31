@@ -171,7 +171,7 @@ class PartsTests(unittest.TestCase):
         self.assertEqual([(kind, start) for kind, start, _ in parts], [("statements", 0), ("member", 1)])
 
     def test_a_string_in_an_interpolated_string_has_its_own_quotes(self):
-        for text in ('$"{F("(", "/*", \'"\', $"{1}")}"', '$"{{ \\" {a}"', '$"{a["k"]} }} {new { B = "}" }}"', '$"{F(', '$"{a}'):
+        for text in ('$"{F("(", "/*", \'"\', $"{1}")}"', '$"{{ \\" {a}"', '$"{a["k"]} }} {new { B = "}" }}"', '$"{a}', '$@"{F("/*")}"', '$"{1 /* " */}"'):
             with self.subTest(text=text):
                 _, parts, _ = _kinds(f"var a = {text};", ";", "public int X => 1;")
                 self.assertEqual([(kind, start) for kind, start, _ in parts], [("statements", 0), ("member", 2)])
@@ -184,6 +184,17 @@ class PartsTests(unittest.TestCase):
         sample = _sample("/* a", "#if X", "using Y;", "b */ using Z; /* c", "*/ /* d */ int e = 1; // f /* g", "  # region it's (", "#endregion")
         self.assertEqual(sample.lines, ["    ", "     ", "        ", "     using Z;     ", "           int e = 1; // f /* g", "", ""])
         self.assertEqual(rs.parts_of(sample)[0], [(3, "using Z;")])
+
+    def test_a_block_comment_that_never_ends_stays_for_the_compiler(self):
+        text = rs.render(_sample("class T { }", "", "/* a", "b"), 1)
+        self.assertIn('#line 12 "README.md"\n/* a\nb\n', text)
+
+    def test_every_branch_of_an_if_has_its_own_braces(self):
+        for lines in (("#if X", "class A {", "#else", "class A : B {", "#endif", "}"), ("class A {", "#if X", "}", "#elif Y", "int a; }", "#else", "}", "#endif")):
+            with self.subTest(lines=lines):
+                _, parts, _ = _kinds(*lines, "public int X => 1;")
+                self.assertEqual([(kind, start) for kind, start, _ in parts], [("type", lines.index(next(x for x in lines if "class" in x))),
+                                                                               ("member", len(lines))])
 
     def test_a_block_comment_between_declarations_is_dropped(self):
         _, parts, _ = _kinds("class A { }", "/* one", "two */ class B { }")
@@ -380,6 +391,12 @@ class RenderTests(unittest.TestCase):
         text = rs.render(_sample("#else", "[assembly: A]", "#elif X", "#endif"), 1)
         self.assertIn('#line 10 "README.md"\n#else\n#line default\n', text)
         self.assertIn('#line 11 "README.md"\n[assembly: A]\n#elif X\n#endif\n#line default\n', text)
+
+    def test_a_define_under_an_if_is_an_error(self):
+        for lines, error in ((("#define A", "#if A", "#endif", "#undef B"), False), (("#if !A", "#define A"), True), (("#if A", "#else", "# undef A"), True)):
+            with self.subTest(lines=lines):
+                text = rs.render(_sample(*lines, "class T { }", "#endif"), 1)
+                self.assertEqual((rs.NO_DEFINE in text.split("\n"), lines[-1] in text.split("\n")), (error, not error))
 
     def test_a_line_that_is_left_out_is_empty(self):
         text = rs.render(_sample("public int A => 1;", "// between", "", "#nullable enable"), 1)

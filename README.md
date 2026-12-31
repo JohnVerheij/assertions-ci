@@ -24,6 +24,7 @@ build stage of a release, and a composite action for the publish stage.
 | `scripts/xmldoc_check.py`, `scripts/nuget_validation.py`, `scripts/package_files.py`, `scripts/coverage_table.py`, `scripts/readme_samples.py` | The package checks of `package-ci.yml` (see [Package checks](#package-checks)), with unit tests |
 | `scripts/package_layout.sh`, `scripts/target_frameworks.sh`, `scripts/run_suites.sh` | The names of the packages and test projects of a repository, their target frameworks, and the runs of the test projects, for `package-ci.yml` on every system (the first one also for `package-publish`), with unit tests |
 | `scripts/http_retry.py` | Reads a URL and tries again when the server is busy or the connection breaks, for `dependency_minimums.py`, `verify_tag.py` and `published_version.py`; `nuget_validation.py` uses its list of HTTP statuses that can be over in a moment; with unit tests |
+| `scripts/csharp_text.py` | Tells code, literals and comments apart in the C# of a README sample, for `readme_samples.py`, with unit tests |
 | `scripts/markdown_fences.py` | Finds the fenced code blocks of a Markdown file as CommonMark does, and what each line is (code, HTML or paragraph text), for `readme_samples.py`, `docs_linkcheck.py` and `dependency_minimums.py`, with unit tests |
 | `.github/workflows/dependency-graph.yml` | Reusable workflow that submits the resolved NuGet dependencies (exact versions, transitive included) to GitHub's dependency graph |
 | `scripts/license_gate.py` | License gate used by `package-ci.yml`, with unit tests in `scripts/test_license_gate.py` |
@@ -290,9 +291,9 @@ The conventions:
   line that starts with an attribute, an access modifier or `readonly`) into a class, and every other line, in order,
   into an async method of that class. A line inside an open string, comment or bracket, or after an unfinished
   statement or declaration (one whose last line does not end in `;` or `}`), stays with the line before it, whatever
-  it starts with. An `#if` can stand around any of these, or around the whole sample. A sample with a file-scoped
-  namespace compiles as a file of its own, its namespace prefixed with the sample's, so two samples may declare the same
-  types.
+  it starts with. An `#if` can stand around any of these, or around the whole sample, but not around a `#define` or
+  `#undef`. A sample with a file-scoped namespace compiles as a file of its own, its namespace prefixed with the sample's,
+  so two samples may declare the same types.
 - An assembly attribute, such as `[assembly: Parallelize]`, stands in front of the namespace. The samples of a test
   framework are one assembly, so one that an earlier sample has is left out: every README can show a complete file. A
   missing `using` for it then shows in the first of those samples only. Comments and spaces do not count, but the same

@@ -39,8 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a line per test framework cannot do well.
 - The dependency minimum gate checks no dependency on another package of the same build. It only left out the core package.
 - The README sample project is in a folder per test framework: `tests/.readme-samples/TUnit/`.
-- A README sample can have an `#if` around any of its code, such as one type or the whole sample. Only a few places worked
-  before. A `/* comment */` can stand anywhere too, also over more than one line.
+- A README sample can have an `#if` around any of its code, such as one type or the whole sample, but not around a `#define`
+  or `#undef`. Only a few places worked before. A `/* comment */` can stand anywhere too, also over more than one line.
 - `package-docs.yml` builds the one solution file of the repository, whatever its name.
 
 ## [2.0.0] - 2026-12-26: every system by its own input, and a stricter release

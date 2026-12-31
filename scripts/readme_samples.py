@@ -20,7 +20,7 @@ The conventions:
   (one that starts with an attribute, an access modifier or readonly) into a class, and every other line, in order,
   into the body of an async method of that class. A line inside an open string, comment, bracket, or an unfinished
   statement or declaration stays with the line before it. An #if can stand around any of these, or around the whole
-  sample. A sample with a file-scoped namespace compiles as a file of its own, its namespace prefixed with the sample's (so
+  sample, but not around a #define or #undef. A sample with a file-scoped namespace compiles as a file of its own, its namespace prefixed with the sample's (so
   two samples may declare the same types);
 - the samples of a test framework are one assembly, so an assembly attribute that an earlier sample has is left out, and a
   using that only this attribute misses shows in the first of those samples only. Comments and spaces do not count, but the
@@ -44,6 +44,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Iterable
 from xml.sax.saxutils import escape, quoteattr
 
+import csharp_text
 import markdown_fences
 
 OUTPUT = os.path.join("tests", ".readme-samples")
@@ -70,9 +71,9 @@ MEMBER_RE = re.compile(r"^(public|private|protected|internal|static\s+readonly|r
 ASSEMBLY_ATTRIBUTE_RE = re.compile(r"^\[\s*(assembly|module)\s*:")
 NAMESPACE_RE = re.compile(r"^\s*namespace\s+((\w+)[\w.]*)")
 FILE_SCOPED_NAMESPACE_RE = re.compile(r"^(\s*)namespace\s+([\w.]+)\s*;")
-CODE = ("code",)
-COMMENT = ("comment",)
-VERBATIM = ("verbatim",)
+DEFINE_RE = re.compile(r"^#\s*(define|undef)\b")
+# Each part of a sample repeats the #if it is under, which would then have another outcome.
+NO_DEFINE = "#error A README sample cannot have a #define or #undef under an #if"
 
 
 class UnclosedFence(ValueError):
@@ -139,122 +140,26 @@ class Part:
         return bool(self.last_code) and not self.last_code.endswith((";", "}"))
 
 
-def _pieces(line: str, state: tuple) -> 'tuple[list[tuple[str, str]], tuple]':
-    """The pieces of a line, each with its kind: code, literal, comment (//) or block (a /* comment). And the state the line ends
-    in: code, or inside a /* comment, a verbatim string or a raw string (with its number of quotes), which can all span lines."""
-    if state == CODE and line.lstrip().startswith("#"):
-        # A directive has no literals and no /* comments: the text of a #region can have a quote of its own.
-        directive, slashes, comment = line.partition("//")
-        return [("code", directive), ("comment", slashes + comment)], CODE
-    pieces, index = [], 0
-    while index < len(line):
-        start, kind = index, "literal"
-        if state != CODE:
-            kind = "block" if state == COMMENT else kind
-            end = _open_end(line, index, state)
-            index, state = (len(line), state) if end < 0 else (end, CODE)
-        elif line.startswith("//", index):
-            kind, index = "comment", len(line)
-        elif line.startswith("/*", index):
-            kind, index, state = "block", index + 2, COMMENT
-        elif line[index] == '"':
-            index, state = _string_start(line, index)
-        elif line[index] == "'":
-            index = _regular_end(line, index)
-        else:
-            kind, index = "code", index + 1
-        pieces.append((kind, line[start:index]))
-    return pieces, state
-
-
-def _code(line: str, state: tuple) -> 'tuple[str, tuple]':
-    """The code of a line, without comments and literals, and the state the line ends in."""
-    pieces, state = _pieces(line, state)
-    return "".join(text for kind, text in pieces if kind == "code"), state
+def _kinds(lines: Iterable[str]) -> 'list[tuple[str, str]]':
+    """The characters of the lines, with a line break between two of them, each with its kind."""
+    text = "\n".join(lines)
+    return list(zip(text, csharp_text.kinds(text)))
 
 
 def _codes(lines: Iterable[str]) -> list[str]:
     """The code of each line, without comments and literals: a directive or a namespace in one of those is none."""
-    codes, state = [], CODE
-    for line in lines:
-        code, state = _code(line, state)
-        codes.append(code)
-    return codes
+    return "".join(character for character, kind in _kinds(lines) if kind == csharp_text.CODE or character == "\n").split("\n")
 
 
 def _blanked(lines: Iterable[str]) -> list[str]:
     """The lines with spaces for every /* comment */, so that the code around one keeps its column, and without a #region."""
-    out, state = [], CODE
-    for line in lines:
-        if state == CODE and REGION_RE.match(line):
-            line = ""
-        pieces, state = _pieces(line, state)
-        out.append("".join(" " * len(text) if kind == "block" else text for kind, text in pieces))
-    return out
+    blank = "".join(" " if kind == csharp_text.BLOCK_COMMENT and character != "\n" else character for character, kind in _kinds(lines))
+    return ["" if REGION_RE.match(code) else line for line, code in zip(blank.split("\n"), _codes(lines))]
 
 
-def _open_end(line: str, start: int, state: tuple) -> int:
-    """The index after the end of the comment or string that is open at `start`, or -1 when that is not on this line."""
-    if state == VERBATIM:
-        return _verbatim_end(line, start)
-    close = "*/" if state == COMMENT else '"' * state[1]
-    end = line.find(close, start)
-    return end if end < 0 else end + len(close)
-
-
-def _string_start(line: str, start: int) -> 'tuple[int, tuple]':
-    """The index after the first quotes of a string that can span lines, or after a regular string, and the state there."""
-    quotes = len(line[start:]) - len(line[start:].lstrip('"'))
-    if quotes >= 3:
-        return start + quotes, ("raw", quotes)
-    prefix = line[max(0, start - 2):start]
-    if "@" in prefix:
-        return start + 1, VERBATIM
-    return (_interpolated_end if "$" in prefix else _regular_end)(line, start), CODE
-
-
-def _interpolated_end(line: str, start: int) -> int:
-    """The index after an interpolated string that starts at `start`: a string between its braces has quotes of its own."""
-    index, depth = start + 1, 0
-    while index < len(line):
-        char = line[index]
-        if depth and char in "\"'":
-            index = _string_start(line, index)[0] if char == '"' else _regular_end(line, index)
-            continue
-        if not depth and (char == "\\" or line.startswith("{{", index)):
-            index += 1
-        elif not depth and char == '"':
-            return index + 1
-        elif char in "{}":
-            depth = max(0, depth + (1 if char == "{" else -1))
-        index += 1
-    return index
-
-
-def _verbatim_end(line: str, start: int) -> int:
-    """The index after the closing quote of a verbatim string ("" is an escaped quote), or -1 on this line."""
-    index = start
-    while index < len(line):
-        if line[index] == '"':
-            if line[index + 1:index + 2] == '"':
-                index += 2
-                continue
-            return index + 1
-        index += 1
-    return -1
-
-
-def _regular_end(line: str, start: int) -> int:
-    """The index after a regular string or character literal that starts at `start` (backslash escapes)."""
-    quote, index = line[start], start + 1
-    while index < len(line):
-        if line[index] == "\\":
-            index += 2
-        elif line[index] == quote:
-            return index + 1
-        else:
-            index += 1
-    return index
+def _in_literal(lines: Iterable[str]) -> list[bool]:
+    """Whether each line starts inside a literal, which the line before it opened."""
+    return [False, *(kind == csharp_text.LITERAL for character, kind in _kinds(lines) if character == "\n")]
 
 
 def _declaration_kind(code: str) -> 'str | None':
@@ -272,20 +177,34 @@ def _nesting(code: str) -> int:
     return sum(code.count(open_) - code.count(close) for open_, close in ("{}", "()", "[]"))
 
 
+def _nesting_behind(directive: str, nesting: int, outer: list[int]) -> int:
+    """The nesting behind an #if, #elif, #else or #endif: every branch starts with that of its #if. `outer` has the nesting at
+    each #if that is open."""
+    if directive == "if":
+        outer.append(nesting)
+    elif outer and directive == "endif":
+        outer.pop()
+    elif outer:
+        return outer[-1]
+    return nesting
+
+
 def parts_of(sample: Sample) -> 'tuple[list[tuple[int, str]], list[Part], int | None]':
     """The leading using and preprocessor directives, the parts, and the index of a file-scoped namespace line, which ends
     the parts: only assembly attributes can stand before it."""
     usings: 'list[tuple[int, str]]' = []
     parts: list[Part] = []
     current: 'Part | None' = None
-    nesting, state, leading = 0, CODE, True
-    for index, line in enumerate(sample.lines):
-        continues = state != CODE or nesting > 0 or (current is not None and current.is_open())
-        code, state = _code(line, state)
+    outer: list[int] = []
+    nesting, leading = 0, True
+    for index, (line, code, in_literal) in enumerate(zip(sample.lines, sample.code, _in_literal(sample.lines))):
         stripped = code.strip()
         directive = stripped.startswith("#")
+        if match := BRANCH_RE.match(stripped):
+            nesting = _nesting_behind(match.group(1), nesting, outer)
+        continues = in_literal or nesting > 0 or (current is not None and current.is_open())
         if leading and (directive or USING_RE.match(line)):
-            usings.append((index, line.strip()))
+            usings.append((index, NO_DEFINE if outer and DEFINE_RE.match(stripped) else line.strip()))
             continue
         leading = leading and not stripped
         continues = continues or (directive and current is not None)
@@ -372,13 +291,8 @@ def _condition(branch: 'tuple[tuple[str, str], ...]') -> str:
 
 def _attribute_text(lines: list[str]) -> str:
     """The text of an attribute without comments, and without spaces and line breaks outside its literals."""
-    out, state = [], CODE
-    for line in lines:
-        pieces, state = _pieces(line, state)
-        out += ["".join(text.split()) if kind == "code" else text for kind, text in pieces if kind != "comment"]
-        if state != CODE:
-            out.append("\n")
-    return "".join(out)
+    return "".join(character for character, kind in _kinds(lines)
+                   if kind == csharp_text.LITERAL or kind == csharp_text.CODE and not character.isspace())
 
 
 def _without_repeated(sample: Sample, usings: 'list[tuple[int, str]]', parts: list[Part], seen: set[tuple]) -> list[Part]:
