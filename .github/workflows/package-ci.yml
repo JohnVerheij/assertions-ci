@@ -466,13 +466,13 @@ jobs:
             echo "::error::README samples do not compile against the packed packages (see the errors above)."
             exit 1
           fi
-          ERRORS=$(grep -E ': error [A-Z]+[0-9]+:' "$LOG" | sed -E 's/ \[[^]]*\]$//' | sed -E "s#^$GITHUB_WORKSPACE/##" \
+          ERRORS=$(grep -E ': error [A-Za-z]+[0-9]+:' "$LOG" | sed -E 's/ \[[^]]*\]$//' | sed -E "s#^$GITHUB_WORKSPACE/##" \
             | sort -u || true)
           if [ -z "$ERRORS" ]; then
             # No compiler error: the generation or the restore failed.
             cat "$LOG"
           else
-            echo "$ERRORS" | sed -E 's#^(.+)\(([0-9]+),([0-9]+)\): error ([A-Z]+[0-9]+): #::warning file=\1,line=\2,col=\3::\4 #'
+            echo "$ERRORS" | sed -E 's#^(.+)\(([0-9]+),([0-9]+)\): error ([A-Za-z]+[0-9]+): #::warning file=\1,line=\2,col=\3::\4 #'
             {
               echo "### README samples that do not compile"
               echo

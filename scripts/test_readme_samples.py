@@ -356,12 +356,22 @@ class RenderTests(unittest.TestCase):
             ((attribute % "My.Tests.T", "namespace My.Tests", "{", "class T { }", "}"), ["using My = global::ReadmeSamples.Sample002.My;"]),
             ((attribute % "My.Other", "namespace My.Tests;"), []),
             ((attribute % "Your.My.Tests.T", "namespace My.Tests;"), []),
+            ((attribute % "@My.@event.T", "namespace My.@event;"), ["using My = global::ReadmeSamples.Sample002.My;"]),
+            ((attribute % "@event.T", "namespace @event { class T { } }"), ["using @event = global::ReadmeSamples.Sample002.@event;"]),
+            ((attribute % "B.T", "namespace A { } namespace B { class T { } }"), ["using B = global::ReadmeSamples.Sample002.B;"]),
+            ((attribute % "A.B.T", "namespace A { namespace B { class T { } } }"), ["using A = global::ReadmeSamples.Sample002.A;"]),
         ):
             with self.subTest(lines=lines):
                 text = rs.render(_sample("using X;", *lines), 2)
                 usings = [line for line in text.split("\n") if line.startswith("using ")]
                 self.assertEqual(usings, ["using X;", "using global::ReadmeSamples.Sample002;", *expected])
         self.assertNotIn("using", rs.render(_sample("class T { }"), 1))
+
+    def test_a_nested_namespace_is_not_the_name_that_an_assembly_attribute_uses(self):
+        text = rs.render(_sample("using Modes = X.Modes;", "[assembly: A(Modes.Default)]", "namespace Outer", "{", "#pragma warning disable X // {",
+                                 "    namespace Modes { public class T { } }", "}"), 1)
+        self.assertEqual([line for line in text.split("\n") if line.startswith("using ")],
+                         ["using Modes = X.Modes;", "using global::ReadmeSamples.Sample001;"])
 
     def test_a_sample_has_the_lines_that_compile_with_its_symbols(self):
         sample = _sample("#define Y", "#if X && Y // c", "using X;", "[assembly: A]", "class T { }", "#else", "#undef Z", "int a = 1;", "#endif")
@@ -536,6 +546,21 @@ class ProjectTests(unittest.TestCase):
                       "    <AssemblyName>ReadmeSamples</AssemblyName>\n", text)
         self.assertEqual(text.count("OutputType"), 2)
         self.assertEqual(text.count("EnableNUnitRunner"), 2)
+
+    def test_project_takes_the_sdk_in_every_form(self):
+        element = '  <Sdk Name="MSTest.Sdk" Version="4.5.3" />\n'
+        for project, expected in (
+            ("<Project><Sdk Name='MSTest.Sdk' Version='4.5.3' /></Project>", "<Project>\n" + element),
+            ("<Project Sdk='My.Sdk/1.0.0'><Sdk Name='MSTest.Sdk' Version='4.5.3' /></Project>", '<Project Sdk="My.Sdk/1.0.0">\n' + element),
+            ("<Project><Import Project='Sdk.props' Sdk='MSTest.Sdk' Version='4.5.3' /><Import Project='Sdk.targets' Sdk='MSTest.Sdk' Version='4.5.3' />"
+             "</Project>", "<Project>\n" + element),
+            ("<Project><Import Project='Sdk.props' Sdk='A' MinimumVersion='1.0.0' Condition='true' /><Import Project='My.props' /></Project>",
+             '<Project>\n  <Sdk Name="A" MinimumVersion="1.0.0" />\n'),
+            ("<Project><Import Project='Sdk.props' /></Project>", '<Project Sdk="Microsoft.NET.Sdk">\n'),
+        ):
+            with self.subTest(project=project):
+                lines = rs.project(ET.fromstring(project), "Demo", "1.2.3", "net10.0", "MSTest").splitlines(keepends=True)
+                self.assertEqual("".join(lines[:1] + lines[2:lines.index("  <PropertyGroup>\n")]), expected)
 
     def test_readmes_are_the_root_and_the_package_readmes(self):
         self.repository()

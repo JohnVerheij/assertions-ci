@@ -44,6 +44,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   worked before. A `/* comment */` can stand anywhere too, also over more than one line.
 - `package-docs.yml` builds the one solution file of the repository, whatever its name.
 
+### Fixed
+
+- With `readme-samples: report`, an error of an analyzer whose code has small letters, such as `xUnit1000`, was missing from
+  the annotations and the job summary.
+
 ## [2.0.0] - 2026-12-26: every system by its own input, and a stricter release
 
 Major release. The input `test-macos` is gone, and two jobs that rulesets require have a new name. So Renovate's update of

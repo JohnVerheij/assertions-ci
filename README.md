@@ -259,14 +259,21 @@ To build the samples locally, pack with a new version that no release has, from 
 script that version and the name and target frameworks of each smoke test project, one per line:
 
 ```sh
-VERSION=99.0.0-local.$(date +%Y%m%d%H%M%S)
-dotnet pack -c Release -o artifacts -p:Version=$VERSION
-python3 <assertions-ci>/scripts/readme_samples.py <Package> $VERSION "<Package>.TUnit.SmokeTest net10.0 net11.0"
-for PROJECT in tests/.readme-samples/*/ReadmeSamples.csproj; do
-  dotnet restore "$PROJECT" --force-evaluate
-  dotnet build "$PROJECT" --configuration Release --no-restore
-done
+(
+  set -e
+  VERSION=99.0.0-local.$(date +%Y%m%d%H%M%S)
+  dotnet pack -c Release -o artifacts -p:Version=$VERSION
+  python3 <assertions-ci>/scripts/readme_samples.py <Package> $VERSION "<Package>.TUnit.SmokeTest net10.0 net11.0"
+  FAILED=0
+  for PROJECT in tests/.readme-samples/*/ReadmeSamples.csproj; do
+    { dotnet restore "$PROJECT" --force-evaluate &&
+      dotnet build "$PROJECT" --configuration Release --no-restore; } || FAILED=1
+  done
+  exit $FAILED
+)
 ```
+
+The loop builds every project, also after a failure, and the exit code is 1 when one of them failed.
 
 The restore takes the packed packages from `artifacts` through the smoke test's NuGet.config. Each pack gets its own
 version because NuGet keeps a package in the global packages folder by name and version: a second pack under the same
