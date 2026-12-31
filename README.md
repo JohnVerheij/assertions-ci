@@ -290,8 +290,9 @@ The conventions:
   line that starts with an attribute, an access modifier or `readonly`) into a class, and every other line, in order,
   into an async method of that class. A line inside an open string, comment or bracket, or after an unfinished
   statement or declaration (one whose last line does not end in `;` or `}`), stays with the line before it, whatever
-  it starts with. A sample with a file-scoped namespace compiles as a file of its own, its namespace prefixed with the
-  sample's, so two samples may declare the same types.
+  it starts with. An `#if` can stand around any of these, or around the whole sample. A sample with a file-scoped
+  namespace compiles as a file of its own, its namespace prefixed with the sample's, so two samples may declare the same
+  types.
 - An assembly attribute, such as `[assembly: Parallelize]`, stands in front of the namespace. The samples of a test
   framework are one assembly, so one that an earlier sample has is left out: every README can show a complete file. A
   missing `using` for it then shows in the first of those samples only. Comments and spaces do not count, but the same

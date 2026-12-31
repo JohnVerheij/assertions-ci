@@ -19,8 +19,9 @@ The conventions:
   top of the file, each top-level type or namespace declaration into the sample's namespace, each member declaration
   (one that starts with an attribute, an access modifier or readonly) into a class, and every other line, in order,
   into the body of an async method of that class. A line inside an open string, comment, bracket, or an unfinished
-  statement or declaration stays with the line before it. A sample with a file-scoped namespace compiles as a file of
-  its own, its namespace prefixed with the sample's (so two samples may declare the same types);
+  statement or declaration stays with the line before it. An #if can stand around any of these, or around the whole
+  sample. A sample with a file-scoped namespace compiles as a file of its own, its namespace prefixed with the sample's (so
+  two samples may declare the same types);
 - the samples of a test framework are one assembly, so an assembly attribute that an earlier sample has is left out, and a
   using that only this attribute misses shows in the first of those samples only. Comments and spaces do not count, but the
   same text under another #if, or with a name that is another using alias, is another attribute;
@@ -61,6 +62,7 @@ UNCLOSED_FENCE_EXIT = 3
 USING_RE = re.compile(r"^\s*(global\s+)?using\s+((static\s+)?[\w.:<>,\s]+|\w+\s*=\s*[^;]+)\s*;\s*(//.*)?$")
 ALIAS_RE = re.compile(r"^(?:global\s+)?using\s+(\w+)\s*=\s*([^;]+);")
 BRANCH_RE = re.compile(r"^\s*#\s*(if|elif|else|endif)\b(.*)")
+REGION_RE = re.compile(r"^\s*#\s*(end)?region\b")
 TYPE_RE = re.compile(r"^((public|internal|private|protected|file|sealed|static|abstract|partial|readonly|ref|unsafe|new)"
                      r"\s+)*(class|record|struct|interface|enum|namespace|delegate)\b")
 # An access modifier, or readonly (never the start of a statement): a field, property, method or constructor.
@@ -78,15 +80,17 @@ class UnclosedFence(ValueError):
 
 
 class Sample:
-    """One C# block of a README: its file, the README line of its first line, and its lines. `source` is the path the
-    #line directives name (absolute in the generated project, so an error points at the README itself), and `words` the rest
-    of its info string in lower case, which can name test frameworks."""
+    """One C# block of a README: its file, the README line of its first line, and its lines, in which a /* comment */ and
+    a #region are blank, as their lines can end up in different places. `code` has the lines without comments and literals,
+    `source` is the path the #line directives name (absolute in the generated project, so an error points at the README
+    itself), and `words` the rest of its info string in lower case, which can name test frameworks."""
 
     def __init__(self, readme: str, first_line: int, lines: list[str], source: 'str | None' = None,
                  words: Iterable[str] = ()):
         self.readme = readme
         self.first_line = first_line
-        self.lines = lines
+        self.lines = _blanked(lines)
+        self.code = _codes(self.lines)
         self.source = source or readme
         self.words = frozenset(word.lower() for word in words)
 
@@ -136,19 +140,23 @@ class Part:
 
 
 def _pieces(line: str, state: tuple) -> 'tuple[list[tuple[str, str]], tuple]':
-    """The pieces of a line, each with its kind: code, comment or literal. And the state the line ends in: code, or inside a
-    /* comment, a verbatim string or a raw string (with its number of quotes), which can all span lines."""
+    """The pieces of a line, each with its kind: code, literal, comment (//) or block (a /* comment). And the state the line ends
+    in: code, or inside a /* comment, a verbatim string or a raw string (with its number of quotes), which can all span lines."""
+    if state == CODE and line.lstrip().startswith("#"):
+        # A directive has no literals and no /* comments: the text of a #region can have a quote of its own.
+        directive, slashes, comment = line.partition("//")
+        return [("code", directive), ("comment", slashes + comment)], CODE
     pieces, index = [], 0
     while index < len(line):
         start, kind = index, "literal"
         if state != CODE:
-            kind = "comment" if state == COMMENT else kind
+            kind = "block" if state == COMMENT else kind
             end = _open_end(line, index, state)
             index, state = (len(line), state) if end < 0 else (end, CODE)
         elif line.startswith("//", index):
             kind, index = "comment", len(line)
         elif line.startswith("/*", index):
-            kind, index, state = "comment", index + 2, COMMENT
+            kind, index, state = "block", index + 2, COMMENT
         elif line[index] == '"':
             index, state = _string_start(line, index)
         elif line[index] == "'":
@@ -165,6 +173,26 @@ def _code(line: str, state: tuple) -> 'tuple[str, tuple]':
     return "".join(text for kind, text in pieces if kind == "code"), state
 
 
+def _codes(lines: Iterable[str]) -> list[str]:
+    """The code of each line, without comments and literals: a directive or a namespace in one of those is none."""
+    codes, state = [], CODE
+    for line in lines:
+        code, state = _code(line, state)
+        codes.append(code)
+    return codes
+
+
+def _blanked(lines: Iterable[str]) -> list[str]:
+    """The lines with spaces for every /* comment */, so that the code around one keeps its column, and without a #region."""
+    out, state = [], CODE
+    for line in lines:
+        if state == CODE and REGION_RE.match(line):
+            line = ""
+        pieces, state = _pieces(line, state)
+        out.append("".join(" " * len(text) if kind == "block" else text for kind, text in pieces))
+    return out
+
+
 def _open_end(line: str, start: int, state: tuple) -> int:
     """The index after the end of the comment or string that is open at `start`, or -1 when that is not on this line."""
     if state == VERBATIM:
@@ -179,9 +207,28 @@ def _string_start(line: str, start: int) -> 'tuple[int, tuple]':
     quotes = len(line[start:]) - len(line[start:].lstrip('"'))
     if quotes >= 3:
         return start + quotes, ("raw", quotes)
-    if "@" in line[max(0, start - 2):start]:
+    prefix = line[max(0, start - 2):start]
+    if "@" in prefix:
         return start + 1, VERBATIM
-    return _regular_end(line, start), CODE
+    return (_interpolated_end if "$" in prefix else _regular_end)(line, start), CODE
+
+
+def _interpolated_end(line: str, start: int) -> int:
+    """The index after an interpolated string that starts at `start`: a string between its braces has quotes of its own."""
+    index, depth = start + 1, 0
+    while index < len(line):
+        char = line[index]
+        if depth and char in "\"'":
+            index = _string_start(line, index)[0] if char == '"' else _regular_end(line, index)
+            continue
+        if not depth and (char == "\\" or line.startswith("{{", index)):
+            index += 1
+        elif not depth and char == '"':
+            return index + 1
+        elif char in "{}":
+            depth = max(0, depth + (1 if char == "{" else -1))
+        index += 1
+    return index
 
 
 def _verbatim_end(line: str, start: int) -> int:
@@ -236,11 +283,12 @@ def parts_of(sample: Sample) -> 'tuple[list[tuple[int, str]], list[Part], int | 
         continues = state != CODE or nesting > 0 or (current is not None and current.is_open())
         code, state = _code(line, state)
         stripped = code.strip()
-        if leading and (USING_RE.match(line) or stripped.startswith("#")):
+        directive = stripped.startswith("#")
+        if leading and (directive or USING_RE.match(line)):
             usings.append((index, line.strip()))
             continue
         leading = leading and not stripped
-        continues = continues or (stripped.startswith("#") and current is not None)
+        continues = continues or (directive and current is not None)
         if not continues and stripped and FILE_SCOPED_NAMESPACE_RE.match(stripped):
             return usings, parts, index
         if continues and current is not None:
@@ -256,8 +304,8 @@ def parts_of(sample: Sample) -> 'tuple[list[tuple[int, str]], list[Part], int | 
         if current.kind == "member" and current.only_attributes and TYPE_RE.match(stripped):
             current.kind = "type"
         current.add(index, line, stripped)
-        nesting += _nesting(stripped)
-    return usings, _with_open_if(parts), None
+        nesting += 0 if directive else _nesting(stripped)
+    return usings, parts, None
 
 
 def samples_of(readme: str, text: str, source: 'str | None' = None) -> 'tuple[list[Sample], int]':
@@ -286,43 +334,40 @@ def _line(sample: Sample, index: int) -> str:
 
 
 def _emit(sample: Sample, part: Part) -> list[str]:
-    out = []
-    for previous, number, line in zip([None, *part.numbers], part.numbers, part.lines):
-        # A comment before a line can be left out, but only where the line starts something new, so #line can stand there.
-        out += [line] if previous is not None and number == previous + 1 else [_line(sample, number), line]
-    return out + ["#line default"]
+    """The lines of a part with the #if they are under, which starts and ends here: other parts of it can be elsewhere. The
+    lines that were left out are empty, as a #line in between does not count where the condition is false."""
+    before = [f"#{name} {condition}".rstrip() for name, condition in _branch(sample.code[:part.numbers[0]])]
+    after = _branch(sample.code[:part.numbers[-1] + 1])
+    lines = []
+    for previous, number, line in zip([part.numbers[0], *part.numbers], part.numbers, part.lines):
+        lines += [""] * (number - previous - 1) + [line]
+    return [_line(sample, part.numbers[0] - len(before)), *before, *lines, *["#endif" for name, _ in after if name == "if"],
+            "#line default"]
 
 
-def _branch(lines: list[str]) -> 'tuple[tuple[str, str], ...]':
-    """The #if, #elif and #else directives, with their conditions, that hold for what follows these lines."""
+def _branch(codes: list[str]) -> 'tuple[tuple[str, str], ...]':
+    """The #if, #elif and #else directives, with their conditions, that hold for what follows these lines of code."""
     branch: 'list[tuple[str, str]]' = []
-    for match in filter(None, map(BRANCH_RE.match, lines)):
+    for match in filter(None, map(BRANCH_RE.match, codes)):
         name, condition = match.groups()
-        if name != "endif":
-            branch.append((name, " ".join(condition.split())))
-        else:
+        if name == "endif":
             while branch and branch.pop()[0] != "if":
                 pass
+        elif name == "if" or branch:
+            branch.append((name, " ".join(condition.split())))
     return tuple(branch)
 
 
-def _with_open_if(parts: list[Part]) -> list[Part]:
-    """The parts, with an #if behind the last assembly attribute moved to the next part when it ends there. The attributes stand
-    in front of the namespace, which would be under that #if too."""
-    out = []
-    for part, after in zip(parts, [*parts[1:], None]):
-        out.append(part)
-        if part.kind == "assembly" and after is not None and after.kind != "assembly":
-            opened: list[int] = []
-            for index, line in enumerate(part.lines):
-                match = BRANCH_RE.match(line)
-                if match and match.group(1) == "if":
-                    opened.append(index)
-                elif match and match.group(1) == "endif":
-                    opened = opened[:-1]
-            if opened:
-                out.append(part.cut(opened[0], after.kind))
-    return out
+def _condition(branch: 'tuple[tuple[str, str], ...]') -> str:
+    """The condition for an #if of its own that holds where the code behind these directives compiles."""
+    levels: list[list[str]] = []
+    for name, condition in branch:
+        if name == "if":
+            levels.append([])
+        else:
+            levels[-1][-1] = f"!{levels[-1][-1]}"
+        levels[-1].append(f"({condition or 'true'})")
+    return " && ".join(term for level in levels for term in level) or "true"
 
 
 def _attribute_text(lines: list[str]) -> str:
@@ -331,7 +376,7 @@ def _attribute_text(lines: list[str]) -> str:
     for line in lines:
         pieces, state = _pieces(line, state)
         out += ["".join(text.split()) if kind == "code" else text for kind, text in pieces if kind != "comment"]
-        if state not in (CODE, COMMENT):
+        if state != CODE:
             out.append("\n")
     return "".join(out)
 
@@ -339,17 +384,17 @@ def _attribute_text(lines: list[str]) -> str:
 def _without_repeated(sample: Sample, usings: 'list[tuple[int, str]]', parts: list[Part], seen: set[tuple]) -> list[Part]:
     """The parts without the assembly attributes in `seen`, those of earlier samples, to which it adds the ones of this sample.
     The same text is another attribute under another #if, and when a name in it is another alias. The directives after an
-    attribute stay, as one can end an #if that started before it."""
+    attribute stay: a #nullable holds for what follows."""
     aliases = [match.groups() for _, line in usings if (match := ALIAS_RE.match(line))]
     kept, own = [], set()
     for part in parts:
         if part.kind == "assembly":
-            end = len(part.lines) - sum(1 for _ in itertools.takewhile(lambda line: line.lstrip().startswith("#"),
-                                                                       reversed(part.lines)))
-            words = set(re.findall(r"\w+", " ".join(part.lines[:end])))
+            codes = _codes(part.lines)
+            end = len(codes) - sum(1 for _ in itertools.takewhile(lambda code: code.lstrip().startswith("#"), reversed(codes)))
+            words = set(re.findall(r"\w+", " ".join(codes[:end])))
             used = tuple((name, "".join(target.split())) for name, target in aliases
                          if words & {name, name.removesuffix("Attribute")})
-            attribute = (_attribute_text(part.lines[:end]), used, _branch(sample.lines[:part.start]))
+            attribute = (_attribute_text(part.lines[:end]), used, _branch(sample.code[:part.start]))
             own.add(attribute)
             if attribute in seen:
                 if end == len(part.lines):
@@ -360,13 +405,24 @@ def _without_repeated(sample: Sample, usings: 'list[tuple[int, str]]', parts: li
     return kept
 
 
-def _usings_of_attributes(sample: Sample, namespace: str, parts: list[Part]) -> list[str]:
+def _usings_of_attributes(sample: Sample, namespace: str, parts: list[Part], file_scoped: 'int | None') -> list[str]:
     """The using directives with which the assembly attributes of a sample find its types. Without a namespace a consumer's types
-    are in the global one, and here in that of the sample. A type in a namespace of the sample goes by its full name."""
-    text = "\n".join(line for part in parts if part.kind == "assembly" for line in part.lines)
-    names = [match.groups() for line in sample.lines if (match := NAMESPACE_RE.match(line))]
-    roots = {root for name, root in names if re.search(rf"(?<![\w.]){re.escape(name)}\.", text)}
-    return [f"using {namespace};", *(f"using {root} = {namespace}.{root};" for root in sorted(roots))] if text else []
+    are in the global one, and here in that of the sample. A type in a namespace of the sample goes by its full name. A
+    namespace that is under an #if does not exist without it, and then neither does its using."""
+    text = "\n".join(code for part in parts if part.kind == "assembly" for code in _codes(part.lines)
+                     if not code.lstrip().startswith("#"))
+    if not text:
+        return []
+    needed = {f"using {namespace};": [_condition(_branch(sample.code[:file_scoped or 0]))]}
+    for index, code in enumerate(sample.code):
+        match = NAMESPACE_RE.match(code)
+        if match and re.search(rf"(?<![\w.]){re.escape(match.group(1))}\.", text):
+            root = match.group(2)
+            needed.setdefault(f"using {root} = {namespace}.{root};", []).append(_condition(_branch(sample.code[:index])))
+    out = []
+    for using, conditions in needed.items():
+        out += [using] if "true" in conditions else [f"#if {' || '.join(conditions)}", using, "#endif"]
+    return out
 
 
 def render(sample: Sample, number: int, assembly_attributes: 'set[tuple] | None' = None) -> str:
@@ -377,13 +433,12 @@ def render(sample: Sample, number: int, assembly_attributes: 'set[tuple] | None'
     out = ["// <auto-generated/>", f"// Sample {number} of {sample.readme}, written by readme_samples.py.",
            "#nullable enable"]
     namespace = f"ReadmeSamples.Sample{number:03}"
-    # Behind every #if that ends here: the attributes that follow can be outside it.
-    closed = max(index for index in range(len(usings) + 1) if not _branch([line for _, line in usings[:index]]))
-    for index, line in usings[:closed]:
-        out += [_line(sample, index), line, "#line default"]
-    out += _usings_of_attributes(sample, f"global::{namespace}", parts)
-    for index, line in usings[closed:]:
-        out += [_line(sample, index), line, "#line default"]
+    if usings:
+        top = Part("usings", usings[0][0])
+        for index, line in usings:
+            top.add(index, line, line)
+        out += _emit(sample, top)
+    out += _usings_of_attributes(sample, f"global::{namespace}", parts, file_scoped)
     if file_scoped is not None:
         rest = Part("file", file_scoped, [
             FILE_SCOPED_NAMESPACE_RE.sub(lambda m: f"{m.group(1)}namespace {namespace}.{m.group(2)};", sample.lines[file_scoped], count=1),

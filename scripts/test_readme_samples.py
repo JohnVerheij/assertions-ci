@@ -170,6 +170,25 @@ class PartsTests(unittest.TestCase):
         _, parts, _ = _kinds('var a = "say \\"{\\" twice";', "public int X => 1;")
         self.assertEqual([(kind, start) for kind, start, _ in parts], [("statements", 0), ("member", 1)])
 
+    def test_a_string_in_an_interpolated_string_has_its_own_quotes(self):
+        for text in ('$"{F("(", "/*", \'"\', $"{1}")}"', '$"{{ \\" {a}"', '$"{a["k"]} }} {new { B = "}" }}"', '$"{F(', '$"{a}'):
+            with self.subTest(text=text):
+                _, parts, _ = _kinds(f"var a = {text};", ";", "public int X => 1;")
+                self.assertEqual([(kind, start) for kind, start, _ in parts], [("statements", 0), ("member", 2)])
+
+    def test_the_text_of_a_directive_is_no_code(self):
+        _, parts, _ = _kinds("#pragma warning disable X // it's (", "var a = 1;", "#error it's ( /* a", "public int X => 1;")
+        self.assertEqual([(kind, start) for kind, start, _ in parts], [("statements", 1), ("member", 3)])
+
+    def test_a_block_comment_and_a_region_are_blank(self):
+        sample = _sample("/* a", "#if X", "using Y;", "b */ using Z; /* c", "*/ /* d */ int e = 1; // f /* g", "  # region it's (", "#endregion")
+        self.assertEqual(sample.lines, ["    ", "     ", "        ", "     using Z;     ", "           int e = 1; // f /* g", "", ""])
+        self.assertEqual(rs.parts_of(sample)[0], [(3, "using Z;")])
+
+    def test_a_block_comment_between_declarations_is_dropped(self):
+        _, parts, _ = _kinds("class A { }", "/* one", "two */ class B { }")
+        self.assertEqual(parts, [("type", 0, ["class A { }"]), ("type", 2, ["       class B { }"])])
+
     def test_open_block_comment_spans_lines(self):
         _, parts, _ = _kinds("/* one {", "two { */", "var a = 1;")
         self.assertEqual([(kind, start) for kind, start, _ in parts], [("statements", 2)])
@@ -213,9 +232,9 @@ class PartsTests(unittest.TestCase):
         self.assertEqual((usings, [kind for kind, _, _ in parts]), ([], ["statements"]))
 
     def test_later_preprocessor_line_stays_with_its_part(self):
-        _, parts, _ = _kinds("public int A => 1;", "#endregion", "await Run();")
+        _, parts, _ = _kinds("public int A => 1;", "#nullable enable", "await Run();")
         self.assertEqual([(kind, start, lines) for kind, start, lines in parts],
-                         [("member", 0, ["public int A => 1;", "#endregion"]), ("statements", 2, ["await Run();"])])
+                         [("member", 0, ["public int A => 1;", "#nullable enable"]), ("statements", 2, ["await Run();"])])
 
     def test_lambda_with_braces_keeps_its_lines(self):
         _, parts, _ = _kinds("Run(() =>", "{", "    public_value = 1;", "});")
@@ -231,18 +250,12 @@ class PartsTests(unittest.TestCase):
         self.assertEqual(parts, [("statements", 2, ["var a = 1;"])])
 
 
-    def test_an_if_after_the_last_assembly_attribute_goes_to_the_next_part(self):
+    def test_a_directive_belongs_to_the_part_before_it(self):
         _, parts, _ = _kinds("[assembly: A]", "#if X", "[assembly: B(", "#if Y", "    1,", "#endif", "    2)]", "#endif", "// c", "#if X",
-                             "#if Y", "class T { }", "#endif", "#endif")
+                             "class T { }", "#endif")
         self.assertEqual(parts, [("assembly", 0, ["[assembly: A]", "#if X"]),
-                                 ("assembly", 2, ["[assembly: B(", "#if Y", "    1,", "#endif", "    2)]", "#endif"]),
-                                 ("type", 9, ["#if X", "#if Y"]), ("type", 11, ["class T { }", "#endif", "#endif"])])
-
-    def test_an_if_that_ends_behind_an_assembly_attribute_stays(self):
-        for lines in (("#if X", "#endif"), ("#region R", "#endregion"), ("#else",)):
-            with self.subTest(lines=lines):
-                _, parts, _ = _kinds("[assembly: A]", *lines, "await Run();")
-                self.assertEqual([(kind, start) for kind, start, _ in parts], [("assembly", 0), ("statements", len(lines) + 1)])
+                                 ("assembly", 2, ["[assembly: B(", "#if Y", "    1,", "#endif", "    2)]", "#endif", "#if X"]),
+                                 ("type", 10, ["class T { }", "#endif"])])
 
 
 class RenderTests(unittest.TestCase):
@@ -302,14 +315,12 @@ class RenderTests(unittest.TestCase):
         self.assertEqual(['[assembly: A("x")]' in text for text in files], [True, False, False])
 
     def test_the_directives_after_an_assembly_attribute_that_is_left_out_stay(self):
-        lines = ("#if NET10_0", "[assembly: A(", "    1)]", "#endif", "#region R", "[assembly: B]", "#endregion", "class T { }")
+        lines = ("using X;", "[assembly: A(", "    1)]", "#nullable disable", "[assembly: B] /*", "# c */", "class T { }")
         seen = set()
         first, second = (rs.render(_sample(*lines), 1, seen) for _ in range(2))
-        self.assertIn('#line 11 "README.md"\n[assembly: A(\n    1)]\n#endif\n#region R\n#line default\n#line 15 "README.md"\n'
-                      '[assembly: B]\n#endregion\n#line default\nnamespace ', first)
-        self.assertIn('#line 10 "README.md"\n#if NET10_0\n#line default\n#line 13 "README.md"\n#endif\n#region R\n#line default\n'
-                      '#line 16 "README.md"\n#endregion\n#line default\nnamespace ', second)
-        self.assertNotIn("assembly", second)
+        self.assertIn('#line 11 "README.md"\n[assembly: A(\n    1)]\n#nullable disable\n#line default\n#line 14 "README.md"\n'
+                      '[assembly: B]   \n#line default\nnamespace ', first)
+        self.assertIn('using X;\n#line default\n#line 13 "README.md"\n#nullable disable\n#line default\nnamespace ', second)
 
     def test_comments_and_spaces_in_a_repeated_assembly_attribute_do_not_count(self):
         seen = set()
@@ -338,21 +349,47 @@ class RenderTests(unittest.TestCase):
                 self.assertEqual(usings, ["using X;", "using global::ReadmeSamples.Sample002;", *expected])
         self.assertNotIn("using", rs.render(_sample("class T { }"), 1))
 
-    def test_the_using_of_an_assembly_attribute_is_outside_an_open_if(self):
-        text = rs.render(_sample("#if X", "using X;", "#endif", "using Y;", "#if Z", "using Z;", "[assembly: A]", "#endif"), 1)
-        lines = [line for line in text.split("\n") if line.startswith(("using", "#if", "#endif", "[assembly"))]
-        self.assertEqual(lines, ["#if X", "using X;", "#endif", "using Y;", "using global::ReadmeSamples.Sample001;", "#if Z", "using Z;",
-                                 "[assembly: A]", "#endif"])
+    def test_an_if_is_complete_in_every_place(self):
+        text = rs.render(_sample("#if X // c", "using X;", "[assembly: A]", "#elif Y", "class T { }", "// c", "", "#else", "int a = 1;", "#endif"), 1)
+        self.assertEqual(text.split("\n")[3:-1], [
+            '#line 10 "README.md"', "#if X // c", "using X;", "#endif", "#line default", "using global::ReadmeSamples.Sample001;",
+            '#line 11 "README.md"', "#if X", "[assembly: A]", "#elif Y", "#endif", "#line default", "namespace ReadmeSamples.Sample001", "{",
+            '#line 12 "README.md"', "#if X", "#elif Y", "class T { }", "", "", "#else", "#endif", "#line default",
+            "public partial class Sample : global::ReadmeSamples.Prelude", "{", "public async global::System.Threading.Tasks.Task RunAsync()", "{",
+            '#line 15 "README.md"', "#if X", "#elif Y", "#else", "int a = 1;", "#endif", "#line default", "}", "}", "}"])
 
-    def test_a_line_after_a_comment_that_is_left_out_has_its_own_number(self):
-        text = rs.render(_sample("public int A => 1;", "// between", "", "#endregion", "#nullable enable"), 1)
-        self.assertIn('#line 10 "README.md"\npublic int A => 1;\n#line 13 "README.md"\n#endregion\n#nullable enable\n#line default', text)
+    def test_a_using_of_an_assembly_attribute_has_the_condition_of_its_namespace(self):
+        attribute = "[assembly: A(typeof(My.T))]"
+        file, my = "using global::ReadmeSamples.Sample001;", "using My = global::ReadmeSamples.Sample001.My;"
+        block = ("namespace My", "{", "}")
+        for lines, expected in (
+            (("#if X", attribute, "namespace My;", "class T { }", "#endif"), ["#if (X)", file, "#endif", "#if (X)", my, "#endif"]),
+            (("#if X", attribute, *block, "#endif"), [file, "#if (X)", my, "#endif"]),
+            ((attribute, "#if X", "#if Z", "#endif", "#elif Y || Z", *block, "#else", "#if Z", *block, "#endif", "#endif"),
+             [file, "#if !(X) && (Y || Z) || !(X) && !(Y || Z) && (true) && (Z)", my, "#endif"]),
+            ((attribute, "#if X", *block, "#endif", *block), [file, my]),
+            ((attribute, 'class C { string s = @"', "namespace My", '"; } // My.T'), [file]),
+        ):
+            with self.subTest(lines=lines):
+                text = rs.render(_sample(*lines), 1).split("\n")
+                start = text.index(expected[0])
+                self.assertEqual(text[start:start + len(expected)], expected)
+                self.assertNotIn(my, text[start + len(expected):] + ([] if my in expected else text))
+
+    def test_a_directive_without_its_if_stays_for_the_compiler(self):
+        text = rs.render(_sample("#else", "[assembly: A]", "#elif X", "#endif"), 1)
+        self.assertIn('#line 10 "README.md"\n#else\n#line default\n', text)
+        self.assertIn('#line 11 "README.md"\n[assembly: A]\n#elif X\n#endif\n#line default\n', text)
+
+    def test_a_line_that_is_left_out_is_empty(self):
+        text = rs.render(_sample("public int A => 1;", "// between", "", "#nullable enable"), 1)
+        self.assertIn('#line 10 "README.md"\npublic int A => 1;\n\n\n#nullable enable\n#line default', text)
 
     def test_an_assembly_attribute_under_another_condition_is_another_one(self):
-        samples = ((), ("#if NET10_0",), ("  # if  NET10_0",), ("#if NET10_0", "#else"), ("#if NET11_0", "#elif NET10_0"),
+        samples = ((), ("/*", "#if X", "*/"), ("#if NET10_0",), ("  # if  NET10_0 // c",), ("#if NET10_0", "#else"), ("#if NET11_0", "#elif NET10_0"),
                    ("#if NET10_0", "#endif"), ("#if NET11_0", "#else", "#endif", "#if NET10_0"), ("#endif",), ("#nullable enable",))
         self.assertEqual(['[assembly: A("x")]' in text for text in self.attributes(*samples)],
-                         [True, True, False, True, True, False, False, False, False])
+                         [True, False, True, False, True, True, False, False, False, False])
 
     def test_file_scoped_namespace_is_a_file_of_its_own_with_a_prefix(self):
         text = rs.render(_sample("using X;", "namespace My; // tests", "public class T { }"), 1)
