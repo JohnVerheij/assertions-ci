@@ -49,6 +49,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - With `readme-samples: report`, an error of an analyzer whose code has small letters, such as `xUnit1000`, was missing from
   the annotations and the job summary.
+- An attribute in a README sample can stand on the same line as its type or member. Such a type was not at the top level, and
+  the lines after such a member counted as part of it.
 
 ## [2.0.0] - 2026-12-26: every system by its own input, and a stricter release
 

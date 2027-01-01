@@ -302,9 +302,9 @@ The conventions:
   or the rest of the list item or block quote when that ends the block. The step fails on any block that no fence
   closes and names its README line, in both modes.
 - A sample may mix what a consumer writes in different places. Its leading `using` and preprocessor directives go
-  to the top of the file, each top-level type declaration into the sample's own namespace, each member declaration (a
-  line that starts with an attribute, an access modifier or `readonly`) into a class, and every other line, in order,
-  into an async method of that class. A line inside an open string, comment or bracket, or after an unfinished
+  to the top of the file, each top-level type declaration with its attributes into the sample's own namespace, each member
+  declaration (one that starts with an attribute, an access modifier or `readonly`) into a class, and every other line, in
+  order, into an async method of that class. A line inside an open string, comment or bracket, or after an unfinished
   statement or declaration (one whose last line does not end in `;` or `}`), stays with the line before it, whatever
   it starts with. A sample with a file-scoped namespace compiles as a file of its own, its namespace prefixed with the
   sample's, so two samples may declare the same types.

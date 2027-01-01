@@ -17,9 +17,9 @@ The conventions:
 - a sample compiles in the project of every test framework. `csharp NUnit` compiles in that of NUnit only, and more names,
   as in `csharp MSTest NUnit`, in those of each. The name is the one in the name of the smoke test project, in any case;
 - a sample may mix what a consumer writes in different places: its leading using and preprocessor directives go to the
-  top of the file, each top-level type or namespace declaration into the sample's namespace, each member declaration
-  (one that starts with an attribute, an access modifier or readonly) into a class, and every other line, in order,
-  into the body of an async method of that class. A line inside an open string, comment, bracket, or an unfinished
+  top of the file, each top-level type (with its attributes) or namespace into the sample's namespace, each member
+  declaration (one that starts with an attribute, an access modifier or readonly) into a class, and every other line, in
+  order, into the body of an async method of that class. A line inside an open string, comment, bracket, or an unfinished
   statement or declaration stays with the line before it. A sample with a file-scoped namespace compiles as a file of
   its own, its namespace prefixed with the sample's (so two samples may declare the same types);
 - an #if can stand anywhere: the file of a target framework has only the lines that compile there, in a Release build;
@@ -115,9 +115,9 @@ class Sample:
 
 class Part:
     """A run of sample lines that compiles in one place: a type, a member or statements. `numbers` has the index of each line
-    in the sample, as a comment between two lines can be left out. `last_code` is its last line of code (literals and comments
-    removed) and `only_attributes` whether every line of code so far is an attribute, which together tell whether the part has
-    ended."""
+    in the sample, as a comment between two lines can be left out. `last_code` is its last line of code and `declaration` its
+    code after the attributes that it starts with (both without literals and comments), which together tell whether the part has
+    ended. `brackets` is how many brackets of those attributes are open."""
 
     def __init__(self, kind: str, start: int, lines: Iterable[str] = ()):
         self.kind = kind
@@ -125,7 +125,8 @@ class Part:
         self.lines = list(lines)
         self.numbers = list(range(start, start + len(self.lines)))
         self.last_code = ""
-        self.only_attributes = True
+        self.declaration = ""
+        self.brackets = 0
 
     def cut(self, index: int, kind: str) -> 'Part':
         """Takes the lines from an index on away, as a part of their own."""
@@ -137,9 +138,15 @@ class Part:
     def add(self, index: int, line: str, code: str) -> None:
         self.numbers.append(index)
         self.lines.append(line)
-        if code and not code.startswith("#"):
-            self.last_code = code
-            self.only_attributes = self.only_attributes and code.startswith("[")
+        if not code or code.startswith("#"):
+            return
+        self.last_code = code
+        while code and not self.declaration and (self.brackets or code.startswith("[")):
+            length, self.brackets = _attribute_end(code, self.brackets)
+            code = code[length:].strip()
+        self.declaration = f"{self.declaration} {code}".strip()
+        if self.kind == "member" and TYPE_RE.match(self.declaration):
+            self.kind = "type"
 
     def is_open(self) -> bool:
         """Whether the next line belongs to this part whatever it starts with: a declaration with only attributes so far,
@@ -147,7 +154,7 @@ class Part:
         attribute of the assembly belongs to no declaration: it ends with its last bracket."""
         if self.kind == "assembly":
             return False
-        if self.kind != "statements" and self.only_attributes:
+        if self.kind != "statements" and not self.declaration:
             return True
         return bool(self.last_code) and not self.last_code.endswith((";", "}"))
 
@@ -244,8 +251,6 @@ def parts_of(sample: Sample) -> 'tuple[list[tuple[int, str]], list[Part]]':
             if current is None or kind != "statements" or current.kind != "statements":
                 current = Part(kind, index)
                 parts.append(current)
-        if current.kind == "member" and current.only_attributes and TYPE_RE.match(stripped):
-            current.kind = "type"
         current.add(index, line, stripped)
         nesting += 0 if directive else _nesting(stripped)
     return usings, parts

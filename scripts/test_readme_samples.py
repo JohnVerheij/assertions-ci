@@ -134,6 +134,21 @@ class PartsTests(unittest.TestCase):
         _, parts = _kinds("[NotInParallel]", "public class MyTests", "{", "}")
         self.assertEqual(parts[0][0], "type")
 
+    def test_an_attribute_on_the_line_of_its_declaration(self):
+        for lines, parts in (
+            (["[A] public class C { }", "var c = new C();"], [("type", 0), ("statements", 1)]),
+            (["[A] [B(\"]\", D[1])] /* [ */ record R(int X);", "[A] enum E { }", "int a = 1;"], [("type", 0), ("type", 1), ("statements", 2)]),
+            (["[A(", "  B[1],", "  \"]\")] public class C", "{", "}", "int a = 1;"], [("type", 0), ("statements", 5)]),
+            (["[A]", "", "public", "// c", "sealed class C { }", "int a = 1;"], [("type", 0), ("statements", 5)]),
+            (["[assembly: A(C.V)] [B] public class C { }", "int a = 1;"], [("assembly", 0), ("type", 0), ("statements", 1)]),
+            (["[assembly: A(C.V)] [B]", "public class C { }", "int a = 1;"], [("assembly", 0), ("type", 0), ("statements", 2)]),
+            (["[A] public void M() { }", "[A] static void N() { }", "M();"], [("member", 0), ("member", 1), ("statements", 2)]),
+            (["[A] public void M()", "{", "    class_ = [1];", "}", "M();"], [("member", 0), ("statements", 4)]),
+            (["[A] public int[] P { get; } =", "  [1, 2];", "int a = 1;"], [("member", 0), ("statements", 2)]),
+        ):
+            with self.subTest(lines=lines):
+                self.assertEqual([(kind, start) for kind, start, _ in _kinds(*lines)[1]], parts)
+
     def test_static_readonly_field_then_statements(self):
         _, parts = _kinds("static readonly Filter F = Filter.All(", "    A,", "    B);", "",
                           "await Assert.That(c).Has(F);")
