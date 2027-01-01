@@ -245,25 +245,29 @@ Besides the tests, `package-ci.yml` checks what a consumer gets:
 into a project, `tests/.readme-samples/<name>/` (generated, not committed), for each smoke test project
 (`tests/<Package>.<name>.SmokeTest/`), and the step builds it against the packed
 packages. The project takes the smoke test project's SDK, `OutputType`, `EnableNUnitRunner` and package references, with the
-packed version, and turns implicit usings and nullable reference types on, as in a consumer's project. A reference keeps a
-condition on the target framework, so a dependency can have a version per framework, and one on `PublishAot`, so a package
-that only the native publish of the smoke test needs does not count. Any other condition is dropped. A nullable warning in a
-sample is an error, because it breaks the build of a consumer that treats warnings as errors. `#line` directives map every sample line back to its README, so
-an error names the README line. With `readme-samples: enforce` the build fails. With `report` it is a warning: the first
-ten errors as annotations on their README lines (GitHub shows ten per step) and all of them in the job summary. A code
-block that no fence closes fails the step in both modes.
+packed version, and turns implicit usings and nullable reference types on, as in a consumer's project. The smoke test project
+names its SDK in the `Sdk` attribute or in an `<Sdk>` element; an import of an SDK (`<Import Sdk="...">`) is an error. A
+reference keeps a condition on the target framework, so a dependency can have a version per framework, and one on
+`PublishAot`, so a package that only the native publish of the smoke test needs does not count. Any other condition is
+dropped. A nullable warning in a sample is an error, because it breaks the build of a consumer that treats warnings as
+errors. `#line` directives map every sample line back to its README, so an error names the README line. With
+`readme-samples: enforce` the build fails. With `report` it is a warning: the first ten errors as annotations on their
+README lines (GitHub shows ten per step) and all of them in the job summary. A code block that no fence closes fails the
+step in both modes.
 The compiler reports errors inside method bodies only once every declaration compiles, so fixing samples comes in
 waves: build again after each round until the list is empty.
 
 To build the samples locally, pack with a new version that no release has, from the repository root, and give the
-script that version and the name and target frameworks of each smoke test project, one per line:
+script that version and the name and target frameworks of every smoke test project, one per line:
 
 ```sh
 (
   set -e
   VERSION=99.0.0-local.$(date +%Y%m%d%H%M%S)
   dotnet pack -c Release -o artifacts -p:Version=$VERSION
-  python3 <assertions-ci>/scripts/readme_samples.py <Package> $VERSION "<Package>.TUnit.SmokeTest net10.0 net11.0"
+  PROJECTS="<Package>.TUnit.SmokeTest net10.0 net11.0
+            <Package>.NUnit.SmokeTest net10.0 net11.0"
+  python3 <assertions-ci>/scripts/readme_samples.py <Package> $VERSION "$PROJECTS"
   FAILED=0
   for PROJECT in tests/.readme-samples/*/ReadmeSamples.csproj; do
     { dotnet restore "$PROJECT" --force-evaluate &&
@@ -273,7 +277,9 @@ script that version and the name and target frameworks of each smoke test projec
 )
 ```
 
-The loop builds every project, also after a failure, and the exit code is 1 when one of them failed.
+The example has a smoke test for TUnit and one for NUnit. Without the NUnit line the script would not know that name, and a
+sample for NUnit only would compile for TUnit. The loop builds every project, also after a failure, and the exit code is 1
+when one of them failed.
 
 The restore takes the packed packages from `artifacts` through the smoke test's NuGet.config. Each pack gets its own
 version because NuGet keeps a package in the global packages folder by name and version: a second pack under the same

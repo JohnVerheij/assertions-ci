@@ -39,7 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a line per test framework cannot do well.
 - The dependency minimum gate checks no dependency on another package of the same build. It only left out the core package.
 - The README sample project is in a folder per test framework, with a folder per target framework for the samples:
-  `tests/.readme-samples/TUnit/net10.0/`.
+  `tests/.readme-samples/TUnit/net10.0/`. It takes the SDK that the smoke test project names in the `Sdk` attribute or in an
+  `<Sdk>` element; an import of an SDK there is an error.
 - A README sample can have an `#if` anywhere, and each target framework gets the lines that compile there. Only a few places
   worked before. A `/* comment */` can stand anywhere too, also over more than one line.
 - `package-docs.yml` builds the one solution file of the repository, whatever its name.

@@ -31,7 +31,8 @@ The conventions:
   tests/ReadmeSamples.Prelude.<test framework>.cs does so for one test framework;
 - #line directives map every part back to its README line, so a compiler error names the README line.
 
-Exit codes: 0 when the project is written, 2 for wrong arguments, and 3 when a README has a code block that no fence
+Exit codes: 0 when the project is written, 2 for wrong arguments or a smoke test project that imports an SDK (the samples
+would not get it as the smoke test does, so it has to name the SDK), and 3 when a README has a code block that no fence
 closes. The workflow fails on 3 in every mode: GitHub and nuget.org would render the rest of that README, or of the
 list item or block quote that ends the block, as code.
 """
@@ -42,7 +43,7 @@ import re
 import shutil
 import sys
 import xml.etree.ElementTree as ET
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from xml.sax.saxutils import escape, quoteattr
 
 import csharp_conditions
@@ -175,6 +176,31 @@ def _in_literal(lines: Iterable[str]) -> list[bool]:
     return [False, *(kind == csharp_text.LITERAL for character, kind in _kinds(lines) if character == "\n")]
 
 
+def _attribute_end(code: str, depth: int) -> 'tuple[int, int]':
+    """Where the attribute ends in a line, which starts inside `depth` of its brackets, and how many are open after that."""
+    for match in re.finditer(r"[\[\]]", code):
+        depth += 1 if match.group() == "[" else -1
+        if depth == 0:
+            return match.end(), 0
+    return len(code), depth
+
+
+def _pieces(sample: Sample) -> 'Iterator[tuple[int, str, str, bool]]':
+    """Each line of the sample: its index, its text, its code and whether it starts inside a literal. What follows an assembly
+    attribute on its line is a piece of its own at the same column: the attribute is for the file, the rest for the sample."""
+    text = "".join(character if kind == csharp_text.CODE or character == "\n" else "\0" for character, kind in _kinds(sample.lines))
+    depth = 0
+    for index, (line, masked, in_literal) in enumerate(zip(sample.lines, text.split("\n"), _in_literal(sample.lines))):
+        start = 0
+        while not DIRECTIVE_RE.match(masked) and (depth or ASSEMBLY_ATTRIBUTE_RE.match(masked[start:].strip("\0 \t"))):
+            length, depth = _attribute_end(masked[start:], depth)
+            if not masked[start + length:].strip("\0 \t"):
+                break
+            yield index, " " * start + line[start:start + length], masked[start:start + length].replace("\0", ""), in_literal
+            start, in_literal = start + length, False
+        yield index, " " * start + line[start:], masked[start:].replace("\0", ""), in_literal
+
+
 def _declaration_kind(code: str) -> 'str | None':
     """assembly, type, member or None (a statement) for a line of code at the top level of a sample."""
     if ASSEMBLY_ATTRIBUTE_RE.match(code):
@@ -190,14 +216,14 @@ def _nesting(code: str) -> int:
     return sum(code.count(open_) - code.count(close) for open_, close in ("{}", "()", "[]"))
 
 
-def parts_of(sample: Sample) -> 'tuple[list[tuple[int, str]], list[Part], int | None]':
-    """The leading using and preprocessor directives, the parts, and the index of a file-scoped namespace line, which ends
-    the parts: only assembly attributes can stand before it."""
+def parts_of(sample: Sample) -> 'tuple[list[tuple[int, str]], list[Part]]':
+    """The leading using and preprocessor directives, and the parts. A file-scoped namespace with all that follows it is the
+    last one, of the kind file: only assembly attributes can stand before it."""
     usings: 'list[tuple[int, str]]' = []
     parts: list[Part] = []
     current: 'Part | None' = None
     nesting, leading = 0, True
-    for index, (line, code, in_literal) in enumerate(zip(sample.lines, sample.code, _in_literal(sample.lines))):
+    for index, line, code, in_literal in _pieces(sample):
         stripped = code.strip()
         directive = stripped.startswith("#")
         continues = in_literal or nesting > 0 or (current is not None and current.is_open())
@@ -207,7 +233,7 @@ def parts_of(sample: Sample) -> 'tuple[list[tuple[int, str]], list[Part], int | 
         leading = leading and not stripped
         continues = continues or (directive and current is not None)
         if not continues and stripped and FILE_SCOPED_NAMESPACE_RE.match(stripped):
-            return usings, parts, index
+            return usings, [*parts, Part("file", index, [line, *sample.lines[index + 1:]])]
         if continues and current is not None:
             pass  # the line continues the current part
         elif not stripped:
@@ -222,7 +248,7 @@ def parts_of(sample: Sample) -> 'tuple[list[tuple[int, str]], list[Part], int | 
             current.kind = "type"
         current.add(index, line, stripped)
         nesting += 0 if directive else _nesting(stripped)
-    return usings, parts, None
+    return usings, parts
 
 
 def samples_of(readme: str, text: str, source: 'str | None' = None) -> 'tuple[list[Sample], int]':
@@ -310,10 +336,11 @@ def _without_repeated(sample: Sample, usings: 'list[tuple[int, str]]', parts: li
     return kept
 
 
-def _outer_namespaces(sample: Sample) -> list[str]:
-    """The names of the namespaces that stand in no other one: the name of a nested one means nothing to an assembly attribute."""
+def _outer_namespaces(lines: Iterable[str]) -> list[str]:
+    """The names of the namespaces in the lines that stand in no other one: the name of a nested one means nothing to an assembly
+    attribute."""
     names, depth = [], 0
-    for match in NAMESPACE_RE.finditer("\n".join(code for code in sample.code if not DIRECTIVE_RE.match(code))):
+    for match in NAMESPACE_RE.finditer("\n".join(code for code in _codes(lines) if not DIRECTIVE_RE.match(code))):
         if not match.group(1):
             depth += 1 if match.group() == "{" else -1
         elif depth == 0:
@@ -321,21 +348,22 @@ def _outer_namespaces(sample: Sample) -> list[str]:
     return names
 
 
-def _usings_of_attributes(sample: Sample, namespace: str, parts: list[Part]) -> list[str]:
+def _usings_of_attributes(namespace: str, parts: list[Part]) -> list[str]:
     """The using directives with which the assembly attributes of a sample find its types. Without a namespace a consumer's types
     are in the global one, and here in that of the sample. A type in a namespace of the sample goes by its full name."""
     text = "\n".join(code for part in parts if part.kind == "assembly" for code in _codes(part.lines)
                      if not DIRECTIVE_RE.match(code))
     if not text:
         return []
-    roots = [name.partition(".")[0] for name in _outer_namespaces(sample)
+    names = [name for part in parts if part.kind in ("type", "file") for name in _outer_namespaces(part.lines)]
+    roots = [name.partition(".")[0] for name in names
              if re.search(rf"(?<![\w.]){re.escape(name.replace('@', ''))}\.", text.replace("@", ""))]
     return [f"using {namespace};", *(f"using {root} = {namespace}.{root};" for root in dict.fromkeys(roots))]
 
 
 def render(sample: Sample, number: int, assembly_attributes: 'set[tuple] | None' = None) -> str:
     """The generated C# file of one sample for its symbols. `assembly_attributes` holds those of the samples before it."""
-    usings, parts, file_scoped = parts_of(sample)
+    usings, parts = parts_of(sample)
     parts = _without_repeated(sample, usings, parts, set() if assembly_attributes is None else assembly_attributes)
     # The compiler turns nullable off in a generated file, whatever the project says.
     out = ["// <auto-generated/>", f"// Sample {number} of {sample.readme}, written by readme_samples.py.",
@@ -346,12 +374,11 @@ def render(sample: Sample, number: int, assembly_attributes: 'set[tuple] | None'
         for index, line in usings:
             top.add(index, line, line)
         out += _emit(sample, top)
-    out += _usings_of_attributes(sample, f"global::{namespace}", parts)
-    if file_scoped is not None:
-        rest = Part("file", file_scoped, [
-            FILE_SCOPED_NAMESPACE_RE.sub(lambda m: f"{m.group(1)}namespace {namespace}.{m.group(2)};", sample.lines[file_scoped], count=1),
-            *sample.lines[file_scoped + 1:]])
-        for part in parts + [rest]:
+    out += _usings_of_attributes(f"global::{namespace}", parts)
+    if parts and parts[-1].kind == "file":
+        first = parts[-1].lines[0]
+        parts[-1].lines[0] = FILE_SCOPED_NAMESPACE_RE.sub(lambda m: f"{m.group(1)}namespace {namespace}.{m.group(2)};", first, count=1)
+        for part in parts:
             out += _emit(sample, part)
         return "\n".join(out) + "\n"
     for part in parts:
@@ -415,12 +442,11 @@ def copied_properties(smoke_project: ET.Element) -> str:
 
 
 def _sdks(smoke_project: ET.Element) -> 'tuple[str, str]':
-    """The Sdk attribute of the generated project and its Sdk elements: the SDKs of the smoke project, which can name one in the
-    attribute, in an Sdk element or in the import of its Sdk.props."""
-    elements = [dict(element.attrib) for element in smoke_project.findall("Sdk")]
-    elements += [{"Name": element.get("Sdk", ""), **{name: value for name, value in element.attrib.items() if name.endswith("Version")}}
-                 for element in smoke_project.findall("Import")
-                 if element.get("Sdk") and element.get("Project", "").lower() == "sdk.props"]
+    """The Sdk attribute of the generated project and its Sdk elements: those of the smoke project. An import of an SDK is an
+    error, as its condition and its place among the properties of the smoke project decide what it does."""
+    if any(element.get("Sdk") for element in smoke_project.iter("Import")):
+        raise ValueError("it imports an SDK, which the samples can't take over; name the SDK in the Sdk attribute or in an Sdk element")
+    elements = smoke_project.findall("Sdk")
     lines = "".join(f"  <Sdk{''.join(f' {name}={quoteattr(value)}' for name, value in element.items())} />\n" for element in elements)
     sdk = smoke_project.get("Sdk") or ("" if elements else DEFAULT_SDK)
     return (f" Sdk={quoteattr(sdk)}" if sdk else ""), lines
@@ -443,7 +469,7 @@ def _reference_groups(references: 'list[tuple[str | None, str, str]]') -> str:
 
 
 def project(smoke_project: ET.Element, package: str, version: str, frameworks: str, framework: str) -> str:
-    """The generated project file for one test framework."""
+    """The generated project file for one test framework. Raises ValueError for a smoke project that imports an SDK."""
     preludes = "\n".join(f"""    <Compile Include="../../{name}" Condition="Exists('../../{name}')" />"""
                          for name in (f"{PRELUDE}.cs", f"{PRELUDE}.{framework}.cs"))
     sdk, sdk_elements = _sdks(smoke_project)
@@ -524,8 +550,11 @@ def write(root: str, package: str, version: str, tests: dict[str, str]) -> 'tupl
             for number, sample in enumerate(chosen, 1):
                 files[f"{target_framework}/Sample{number:03}.g.cs"] = render(sample.with_symbols(symbols), number, attributes)
         files["Prelude.g.cs"] = "// <auto-generated/>\nnamespace ReadmeSamples\n{\npublic partial class Prelude\n{\n}\n}\n"
-        files["ReadmeSamples.csproj"] = project(ET.parse(os.path.join(smoke, f"{name}.csproj")).getroot(), package, version,
-                                                target_frameworks, framework)
+        try:
+            files["ReadmeSamples.csproj"] = project(ET.parse(os.path.join(smoke, f"{name}.csproj")).getroot(), package, version,
+                                                    target_frameworks, framework)
+        except ValueError as error:
+            raise ValueError(f"tests/{name}/{name}.csproj: {error}") from error
         folder = os.path.join(output, framework)
         for file_name, text in files.items():
             os.makedirs(os.path.dirname(os.path.join(folder, file_name)), exist_ok=True)
@@ -541,15 +570,13 @@ def main(argv: list[str]) -> int:
         print("usage: readme_samples.py <package> <version> <projects> [<repo root>]")
         return 2
     try:
-        tests = smoke_tests(argv[1], argv[3])
-    except ValueError as error:
-        print(f"readme_samples.py: {error}")
-        return 2
-    try:
-        counts, skipped = write(argv[4] if len(argv) == 5 else ".", argv[1], argv[2], tests)
+        counts, skipped = write(argv[4] if len(argv) == 5 else ".", argv[1], argv[2], smoke_tests(argv[1], argv[3]))
     except UnclosedFence as error:
         print(f"FAIL {error}")
         return UNCLOSED_FENCE_EXIT
+    except ValueError as error:
+        print(f"readme_samples.py: {error}")
+        return 2
     written = ", ".join(f"{count} for {framework}" for framework, count in counts.items())
     print(f"README samples written to {OUTPUT}: {written}; {skipped} block(s) marked {OPT_OUT}")
     return 0
