@@ -24,7 +24,7 @@ build stage of a release, and a composite action for the publish stage.
 | `scripts/xmldoc_check.py`, `scripts/nuget_validation.py`, `scripts/package_files.py`, `scripts/coverage_table.py`, `scripts/readme_samples.py` | The package checks of `package-ci.yml` (see [Package checks](#package-checks)), with unit tests |
 | `scripts/package_layout.sh`, `scripts/target_frameworks.sh`, `scripts/run_suites.sh` | The names of the packages and test projects of a repository, their target frameworks, and the runs of the test projects, for `package-ci.yml` on every system (the first one also for `package-publish`), with unit tests |
 | `scripts/http_retry.py` | Reads a URL and tries again when the server is busy or the connection breaks, for `dependency_minimums.py`, `verify_tag.py` and `published_version.py`; `nuget_validation.py` uses its list of HTTP statuses that can be over in a moment; with unit tests |
-| `scripts/csharp_text.py`, `scripts/csharp_conditions.py` | Tell code, literals and comments apart in the C# of a README sample, and work out its `#if` lines, for `readme_samples.py`, with unit tests |
+| `scripts/csharp_text.py`, `scripts/csharp_conditions.py`, `scripts/csharp_names.py` | Tell code, literals and comments apart in the C# of a README sample, work out its `#if` lines, and find the names that it declares and uses, for `readme_samples.py`, with unit tests |
 | `scripts/markdown_fences.py` | Finds the fenced code blocks of a Markdown file as CommonMark does, and what each line is (code, HTML or paragraph text), for `readme_samples.py`, `docs_linkcheck.py` and `dependency_minimums.py`, with unit tests |
 | `.github/workflows/dependency-graph.yml` | Reusable workflow that submits the resolved NuGet dependencies (exact versions, transitive included) to GitHub's dependency graph |
 | `scripts/license_gate.py` | License gate used by `package-ci.yml`, with unit tests in `scripts/test_license_gate.py` |
@@ -241,19 +241,19 @@ Besides the tests, `package-ci.yml` checks what a consumer gets:
 
 #### README code samples
 
-`scripts/readme_samples.py` turns every C# sample of the root README and the package READMEs (`src/*/README.md`)
-into a project, `tests/.readme-samples/<name>/` (generated, not committed), for each smoke test project
-(`tests/<Package>.<name>.SmokeTest/`), and the step builds it against the packed
-packages. The project takes the smoke test project's SDK, `OutputType`, `EnableNUnitRunner` and package references, with the
-packed version, and turns implicit usings and nullable reference types on, as in a consumer's project. The smoke test project
-names its SDK in the `Sdk` attribute or in an `<Sdk>` element; an import of an SDK (`<Import Sdk="...">`) is an error. A
-reference keeps a condition on the target framework, so a dependency can have a version per framework, and one on
-`PublishAot`, so a package that only the native publish of the smoke test needs does not count. Any other condition is
-dropped. A nullable warning in a sample is an error, because it breaks the build of a consumer that treats warnings as
-errors. `#line` directives map every sample line back to its README, so an error names the README line. With
-`readme-samples: enforce` the build fails. With `report` it is a warning: the first ten errors as annotations on their
-README lines (GitHub shows ten per step) and all of them in the job summary. A code block that no fence closes fails the
-step in both modes.
+`scripts/readme_samples.py` turns every C# sample of the root README and the package READMEs (`src/*/README.md`) into a
+project, `tests/.readme-samples/<name>/` (generated, not committed), for each smoke test project
+(`tests/<Package>.<name>.SmokeTest/`), and the step builds it against the packed packages. The project takes the smoke
+test project's SDK, `OutputType`, `EnableNUnitRunner` and package references, with the packed version, and turns
+implicit usings and nullable reference types on, as in a consumer's project. The smoke test project names its SDK in the
+`Sdk` attribute or in an `<Sdk>` element; an import of an SDK (`<Import Sdk="...">`) is an error, and so is a
+`PackageReference` with `Update` or `Remove`. A reference keeps a condition on the target framework, so a dependency can
+have a version per framework, and one on `PublishAot`, so a package that only the native publish of the smoke test needs
+does not count. Any other condition is dropped. A nullable warning in a sample is an error, because it breaks the build
+of a consumer that treats warnings as errors. `#line` directives map every sample line back to its README, so an error
+names the README line. With `readme-samples: enforce` the build fails. With `report` it is a warning: the first ten
+errors as annotations on their README lines (GitHub shows ten per step) and all of them in the job summary. A code block
+that no fence closes fails the step in both modes.
 The compiler reports errors inside method bodies only once every declaration compiles, so fixing samples comes in
 waves: build again after each round until the list is empty.
 
@@ -301,21 +301,34 @@ The conventions:
   such as "\`\`\` More text." does not close a block: GitHub and nuget.org then render the rest of the README as code,
   or the rest of the list item or block quote when that ends the block. The step fails on any block that no fence
   closes and names its README line, in both modes.
-- A sample may mix what a consumer writes in different places. Its leading `using` and preprocessor directives go
-  to the top of the file, each top-level type declaration with its attributes into the sample's own namespace, each member
-  declaration (one that starts with an attribute, an access modifier or `readonly`) into a class, and every other line, in
-  order, into an async method of that class. A line inside an open string, comment or bracket, or after an unfinished
-  statement or declaration (one whose last line does not end in `;` or `}`), stays with the line before it, whatever
-  it starts with. A sample with a file-scoped namespace compiles as a file of its own, its namespace prefixed with the
-  sample's, so two samples may declare the same types.
-- An `#if` can stand anywhere in a sample. Each target framework gets the lines that compile there, with the symbols that
-  the .NET SDK defines in a Release build and those that the sample defines itself. A symbol that the project turns out to
-  have otherwise is an error on the README line that uses it.
+- A sample may mix what a consumer writes in different places. Its leading `using` and preprocessor directives go to the
+  top of the file, each top-level type declaration with its attributes into the sample's own namespace, each member
+  declaration (one that starts with an attribute, an access modifier or `readonly`) into a class, and every other line,
+  in order, into an async method of that class. A line inside an open string, comment or bracket, or after an unfinished
+  statement or declaration (one whose last line does not end in `;` or `}`), stays with the line before it. So does a
+  line that no statement or declaration starts with, such as one with `=`, `.` or `with` in front. A sample with a
+  file-scoped namespace compiles as a file of its own, its namespace prefixed with the sample's, so two samples may
+  declare the same types. A constructor on its own cannot compile: show it in its type, or mark the sample with
+  `no-compile`.
+- A sample is checked as the code of a consumer: the analyzers of the packages run on it with their default settings. An
+  `.editorconfig`, a `.globalconfig` and the `NoWarn` of the repository do not count. So a TUnit assertion without
+  `await` is an error. The use of something obsolete is one too, unless its `[Obsolete]` has a diagnostic ID of its own.
+- A `using` directive or an assembly attribute can name a type or a namespace that the sample or the prelude declares:
+  in the generated file it has the full name. A sample with a namespace under one of a package, as in
+  `namespace MyPackage.Samples;`, needs a `using MyPackage;` above the namespace, and cannot write `MyPackage.SomeType`:
+  that is a name in its own `MyPackage`. In its own code, a sample cannot put `global::` in front of a name of its own.
+- An `#if` can stand anywhere in a sample. Each target framework gets the lines that compile there, with the symbols
+  that the .NET SDK defines in a Release build and those that the sample defines itself. A symbol that the project turns
+  out to have otherwise is an error on the README line that uses it.
 - An assembly attribute, such as `[assembly: Parallelize]`, stands in front of the namespace. The samples of a test
-  framework are one assembly, so one that an earlier sample has is left out: every README can show a complete file. A
-  missing `using` for it then shows in the first of those samples only. Comments and spaces do not count, but the same
-  text with a name that is another `using` alias is another attribute. An attribute that needs a type from a namespace
-  of its own sample gives the full name, as in `typeof(MyApp.Tests.DatabaseFixture)`.
+  framework are one assembly, so the same text as in an earlier sample is left out: every README can show a complete
+  file. A missing `using` for it then shows in the first of those samples only. Comments and spaces do not count, but
+  the same text with a name that is another `using` alias is another attribute. A type in it that one sample declares
+  has to be in each sample with that attribute. An attribute that the assembly can have once needs the same values in
+  every sample.
+- A `global using` holds for all samples of a test framework, as they are one assembly, unless it names something that
+  its own sample declares. Another sample can repeat it, and can have a `using` alias with the same name and another
+  target. A `using` of a namespace that only another sample declares is no error either, but its types are not there.
 - `tests/ReadmeSamples.Prelude.cs` declares what the samples use without declaring it: global usings, types in
   namespace `ReadmeSamples`, and fields or helpers of `public partial class Prelude` there, from which every wrapping
   class derives. A field `protected FakeLogCollector collector = new();` serves every sample that uses `collector`.

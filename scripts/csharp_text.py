@@ -7,18 +7,29 @@ csharp_conditions.py takes that out first.
 """
 import re
 
-# The kind of a character. A directive, such as #if, is code.
-CODE, LITERAL, LINE_COMMENT, BLOCK_COMMENT = "c", "l", "/", "*"
+# The kind of a character. A directive, such as #if, is code. HOLE is the code in an interpolated string.
+CODE, LITERAL, LINE_COMMENT, BLOCK_COMMENT, HOLE = "c", "l", "/", "*", "h"
 DIRECTIVE_RE = re.compile(r"[^\S\n]*#")
 STRING_RE = re.compile(r'(\$*@?\$?)("+)')
 CHARACTER_RE = re.compile(r"'(?:\\.|[^'\\\n])*'?")
 
 
-def kinds(text: str) -> str:
-    """The kind of every character of the text, in a string of the same length."""
+def kinds(text: str, holes: bool = False) -> str:
+    """The kind of every character of the text, in a string of the same length. Without `holes`, the code in an interpolated
+    string is a part of the literal."""
     scanner = Scanner(text)
     scanner.code(0, CODE)
-    return "".join(scanner.kinds)
+    found = "".join(scanner.kinds)
+    return found if holes else found.replace(HOLE, LITERAL)
+
+
+def masked(text: str, directives: bool = True, holes: bool = False) -> str:
+    """The text with a quote for each character of a literal and a space for each one of a comment, and without `directives`
+    for each one of a directive. So every character keeps its place, and a pattern finds code only. With `holes`, that
+    includes the code in an interpolated string."""
+    marks = {LITERAL: '"', LINE_COMMENT: " ", BLOCK_COMMENT: " "}
+    code = "".join(character if character == "\n" else marks.get(kind, character) for character, kind in zip(text, kinds(text, holes)))
+    return code if directives else re.sub(r"(?m)^[^\S\n]*#.*$", lambda match: " " * len(match.group()), code)
 
 
 class Scanner:
@@ -43,8 +54,8 @@ class Scanner:
         return len(rest) - len(rest.lstrip(rest[0]))
 
     def code(self, index: int, kind: str) -> int:
-        """Code: to the end of the text, or in an interpolated string (whose code is part of a literal) to the brace that ends
-        it, or to the colon before a format, which C# sees in the `::` of a name too."""
+        """Code: to the end of the text, or in an interpolated string to the brace that ends it, or to the colon before a
+        format, which C# sees in the `::` of a name too."""
         depth = 0
         while index < len(self.text):
             character = self.text[index]
@@ -59,7 +70,7 @@ class Scanner:
                 index = self.string(index, *match.groups())
             elif character == "'":
                 index = self.mark(index, CHARACTER_RE.match(self.text, index).end(), LITERAL)
-            elif kind == LITERAL and depth == 0 and character in "}:":
+            elif kind == HOLE and depth == 0 and character in "}:":
                 return index
             else:
                 depth += (character in "([{") - (character in ")]}")
@@ -100,7 +111,7 @@ class Scanner:
             elif character == "{" and dollars:
                 count = self.run(index)
                 if count >= dollars if raw else count % 2:
-                    index = self.code(self.mark(index, index + count, LITERAL), LITERAL)
+                    index = self.code(self.mark(index, index + count, LITERAL), HOLE)
                     continue
             elif character == "\n" and one_line:
                 return index

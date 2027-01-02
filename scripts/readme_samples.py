@@ -9,7 +9,9 @@ references (with their conditions on the target framework and the native publish
 smoke test project, the packages of this repository at the packed version, implicit usings and nullable reference types on, as
 in a consumer's project; and per target framework one generated file per sample. The NuGet.config of the smoke tests goes to
 tests/.readme-samples/.
-`dotnet build` on a project then compiles every sample, and a nullable warning in one is an error.
+`dotnet build` on a project then compiles every sample with the analyzers of the packages, which skip generated code, so the
+files do not count as that, with their default settings: the .editorconfig, the .globalconfig and the NoWarn of the repository
+do not count. A nullable warning is an error, and so is the use of something obsolete (CS0612 and CS0618).
 The conventions:
 - a fenced block whose info string starts with csharp, cs or c# is a sample; `csharp no-compile` opts a block out
   (pseudo code, a deliberately wrong example, an excerpt that cannot stand on its own), and a block inside a block quote
@@ -19,25 +21,32 @@ The conventions:
 - a sample may mix what a consumer writes in different places: its leading using and preprocessor directives go to the
   top of the file, each top-level type (with its attributes) or namespace into the sample's namespace, each member
   declaration (one that starts with an attribute, an access modifier or readonly) into a class, and every other line, in
-  order, into the body of an async method of that class. A line inside an open string, comment, bracket, or an unfinished
-  statement or declaration stays with the line before it. A sample with a file-scoped namespace compiles as a file of
-  its own, its namespace prefixed with the sample's (so two samples may declare the same types);
+  order, into the body of an async method of that class. A line inside an open string, comment, bracket, or an
+  unfinished statement or declaration stays with the line before it, and so does one that no statement starts with, such
+  as `= 1;`. A sample with a file-scoped namespace compiles as a file of its own, its namespace prefixed with the
+  sample's (so two samples may declare the same types);
 - an #if can stand anywhere: the file of a target framework has only the lines that compile there, in a Release build;
-- the samples of a test framework are one assembly, so an assembly attribute that an earlier sample has is left out, and a
-  using that only this attribute misses shows in the first of those samples only. Comments and spaces do not count, but the
-  same text with a name that is another using alias is another attribute;
+- the samples of a test framework are one assembly, so an assembly attribute that an earlier sample has is left out, and
+  a using that only this attribute misses shows in the first of those samples only. Comments and spaces do not count,
+  but the same text is another attribute when a name in it is another using alias, or a type that only one of the
+  samples declares. A global using holds for all samples, unless it names what its own sample declares, and an alias
+  that is a global one of another sample is left out. An alias with another target than that one goes into the namespace,
+  and the assembly attributes, which stand above it, get that alias by another name;
+- at the top of the file, a type or a namespace that the sample or the prelude declares gets its full name, as the sample
+  compiles in a namespace of its own (csharp_names.py). A package can have the namespace too, so such a using directive
+  names both, and Namespaces.cs declares it for when no package does;
+- a #nullable or #pragma warning holds for what stands after it in the sample, also where that goes to another place;
 - tests/ReadmeSamples.Prelude.cs, when present, declares what samples use without declaring it themselves: types in
   namespace ReadmeSamples, and members of `public partial class Prelude` there, which every wrapping class derives from;
   tests/ReadmeSamples.Prelude.<test framework>.cs does so for one test framework;
 - #line directives map every part back to its README line, so a compiler error names the README line.
 
-Exit codes: 0 when the project is written, 2 for wrong arguments or a smoke test project that imports an SDK (the samples
-would not get it as the smoke test does, so it has to name the SDK), and 3 when a README has a code block that no fence
-closes. The workflow fails on 3 in every mode: GitHub and nuget.org would render the rest of that README, or of the
-list item or block quote that ends the block, as code.
+Exit codes: 0 when the project is written, 2 for wrong arguments or a smoke test project with something that the samples
+can't take over (an import of an SDK, which it has to name, or a package reference that changes another one), and 3 when
+a README has a code block that no fence closes. The workflow fails on 3 in every mode: GitHub and nuget.org would render
+the rest of that README, or of the list item or block quote that ends the block, as code.
 """
 import glob
-import itertools
 import os
 import re
 import shutil
@@ -47,6 +56,7 @@ from collections.abc import Iterable, Iterator
 from xml.sax.saxutils import escape, quoteattr
 
 import csharp_conditions
+import csharp_names
 import csharp_text
 import markdown_fences
 
@@ -59,20 +69,24 @@ DEFAULT_SDK = "Microsoft.NET.Sdk"
 # The properties that mean the same in the generated project: a build there is never a native publish.
 SHARED_PROPERTY_RE = re.compile(r"TargetFramework|PublishAot", re.IGNORECASE)
 PRELUDE = "ReadmeSamples.Prelude"
+# The class around the members and statements of a sample: a name that no sample has.
+WRAPPER = "__ReadmeSample"
 LANGUAGES = ("csharp", "cs", "c#")
 OPT_OUT = "no-compile"
 # The exit code for a README code block that no fence closes; package-ci.yml fails on it in report mode too.
 UNCLOSED_FENCE_EXIT = 3
-USING_RE = re.compile(r"^\s*(global\s+)?using\s+((static\s+)?[\w.:<>,\s]+|\w+\s*=\s*[^;]+)\s*;\s*(//.*)?$")
-ALIAS_RE = re.compile(r"^(?:global\s+)?using\s+(\w+)\s*=\s*([^;]+);")
 DIRECTIVE_RE = re.compile(r"^\s*#")
-TYPE_RE = re.compile(r"^((public|internal|private|protected|file|sealed|static|abstract|partial|readonly|ref|unsafe|new)"
-                     r"\s+)*(class|record|struct|interface|enum|namespace|delegate)\b")
+# The directives that hold until another one.
+STATE_RE = re.compile(r"^#\s*(nullable|pragma\s+warning)\b")
+# What no statement or declaration starts with: the line goes on with the one before it, as in the value of a property. In an
+# expression, a brace follows with or switch: `with = 1;` is about a variable, and `switch (x)` a statement.
+GOES_ON_RE = re.compile(r"[=.,?:;|&^%<>]|(with|switch)\b(?=\s*(?:\{|$))")
+# record and union are names too, so the name of the type has to follow; delegate* is the type of a pointer.
+TYPE_RE = re.compile(r"^((public|internal|private|protected|file|sealed|static|abstract|closed|partial|readonly|ref|unsafe|new)\s+)*"
+                     r"((class|struct|interface|enum|namespace)\b|delegate\b(?!\s*\*)|(record|union)(?=\s+[@\w]))")
 # An access modifier, or readonly (never the start of a statement): a field, property, method or constructor.
 MEMBER_RE = re.compile(r"^(public|private|protected|internal|static\s+readonly|readonly)\b")
 ASSEMBLY_ATTRIBUTE_RE = re.compile(r"^\[\s*(assembly|module)\s*:")
-# A brace, or a namespace with its name.
-NAMESPACE_RE = re.compile(r"[{}]|(?<![\w.@])namespace\s+([\w.@]+)")
 FILE_SCOPED_NAMESPACE_RE = re.compile(r"^(\s*)namespace\s+([\w.@]+)\s*;")
 DOTNET_RE = re.compile(r"net(\d+)\.0(?:-|$)")
 # What the .NET SDK defines for every version of .NET 5 or later, in a Release build.
@@ -116,8 +130,10 @@ class Sample:
 class Part:
     """A run of sample lines that compiles in one place: a type, a member or statements. `numbers` has the index of each line
     in the sample, as a comment between two lines can be left out. `last_code` is its last line of code and `declaration` its
-    code after the attributes that it starts with (both without literals and comments), which together tell whether the part has
-    ended. `brackets` is how many brackets of those attributes are open."""
+    code after the attributes that it starts with (both without literals and comments), which together tell whether the part
+    has ended. `brackets` is how many brackets of those attributes are open, and `nesting` how many of the whole part. `state`
+    has the #nullable and #pragma warning directives before the part, when the sample has any that do not stand at its top:
+    the parts change places."""
 
     def __init__(self, kind: str, start: int, lines: Iterable[str] = ()):
         self.kind = kind
@@ -127,13 +143,8 @@ class Part:
         self.last_code = ""
         self.declaration = ""
         self.brackets = 0
-
-    def cut(self, index: int, kind: str) -> 'Part':
-        """Takes the lines from an index on away, as a part of their own."""
-        rest = Part(kind, self.numbers[index])
-        rest.lines, self.lines = self.lines[index:], self.lines[:index]
-        rest.numbers, self.numbers = self.numbers[index:], self.numbers[:index]
-        return rest
+        self.nesting = 0
+        self.state: list[str] = []
 
     def add(self, index: int, line: str, code: str) -> None:
         self.numbers.append(index)
@@ -141,6 +152,7 @@ class Part:
         if not code or code.startswith("#"):
             return
         self.last_code = code
+        self.nesting += _nesting(code)
         while code and not self.declaration and (self.brackets or code.startswith("[")):
             length, self.brackets = _attribute_end(code, self.brackets)
             code = code[length:].strip()
@@ -149,11 +161,11 @@ class Part:
             self.kind = "type"
 
     def is_open(self) -> bool:
-        """Whether the next line belongs to this part whatever it starts with: a declaration with only attributes so far,
-        or any part whose last line of code ends in neither ; nor } (a call chain, an assignment, an argument list). An
-        attribute of the assembly belongs to no declaration: it ends with its last bracket."""
-        if self.kind == "assembly":
-            return False
+        """Whether the next line belongs to this part whatever it starts with: a part with an open bracket, a declaration with
+        only attributes so far, or any part whose last line of code ends in neither ; nor } (a call chain, an assignment, an
+        argument list). An attribute of the assembly belongs to no declaration: it ends with its last bracket."""
+        if self.nesting > 0 or self.kind == "assembly":
+            return self.nesting > 0
         if self.kind != "statements" and not self.declaration:
             return True
         return bool(self.last_code) and not self.last_code.endswith((";", "}"))
@@ -178,11 +190,6 @@ def _blanked(lines: Iterable[str]) -> list[str]:
             for line, code, without in zip(lines, _codes(lines), blank.split("\n"))]
 
 
-def _in_literal(lines: Iterable[str]) -> list[bool]:
-    """Whether each line starts inside a literal, which the line before it opened."""
-    return [False, *(kind == csharp_text.LITERAL for character, kind in _kinds(lines) if character == "\n")]
-
-
 def _attribute_end(code: str, depth: int) -> 'tuple[int, int]':
     """Where the attribute ends in a line, which starts inside `depth` of its brackets, and how many are open after that."""
     for match in re.finditer(r"[\[\]]", code):
@@ -192,20 +199,21 @@ def _attribute_end(code: str, depth: int) -> 'tuple[int, int]':
     return len(code), depth
 
 
-def _pieces(sample: Sample) -> 'Iterator[tuple[int, str, str, bool]]':
-    """Each line of the sample: its index, its text, its code and whether it starts inside a literal. What follows an assembly
-    attribute on its line is a piece of its own at the same column: the attribute is for the file, the rest for the sample."""
-    text = "".join(character if kind == csharp_text.CODE or character == "\n" else "\0" for character, kind in _kinds(sample.lines))
-    depth = 0
-    for index, (line, masked, in_literal) in enumerate(zip(sample.lines, text.split("\n"), _in_literal(sample.lines))):
-        start = 0
-        while not DIRECTIVE_RE.match(masked) and (depth or ASSEMBLY_ATTRIBUTE_RE.match(masked[start:].strip("\0 \t"))):
+def _pieces(sample: Sample, first: int, column: int) -> 'Iterator[tuple[int, str, str]]':
+    """Each line from a place in the sample: its index, its text, and its code with a quote for each character of a literal. What
+    follows an assembly attribute on its line is a piece of its own at the same column: the attribute is for the file, the
+    rest for the sample."""
+    depth, start = 0, column
+    masks = csharp_text.masked("\n".join(sample.lines)).split("\n")
+    for index, (line, masked) in list(enumerate(zip(sample.lines, masks)))[first:]:
+        while not DIRECTIVE_RE.match(masked) and (depth or ASSEMBLY_ATTRIBUTE_RE.match(masked[start:].strip())):
             length, depth = _attribute_end(masked[start:], depth)
-            if not masked[start + length:].strip("\0 \t"):
+            if not masked[start + length:].strip():
                 break
-            yield index, " " * start + line[start:start + length], masked[start:start + length].replace("\0", ""), in_literal
-            start, in_literal = start + length, False
-        yield index, " " * start + line[start:], masked[start:].replace("\0", ""), in_literal
+            yield index, " " * start + line[start:start + length], masked[start:start + length].strip()
+            start += length
+        yield index, " " * start + line[start:], masked[start:].strip()
+        start = 0
 
 
 def _declaration_kind(code: str) -> 'str | None':
@@ -223,37 +231,44 @@ def _nesting(code: str) -> int:
     return sum(code.count(open_) - code.count(close) for open_, close in ("{}", "()", "[]"))
 
 
-def parts_of(sample: Sample) -> 'tuple[list[tuple[int, str]], list[Part]]':
+def _starts(code: str, last: 'str | None') -> 'str | None':
+    """The kind of the part that a line of code starts after one of the kind `last`, or None for a line that starts none."""
+    if not code:
+        return None
+    kind = "file" if FILE_SCOPED_NAMESPACE_RE.match(code) else _declaration_kind(code) or "statements"
+    return None if kind == last == "statements" else kind
+
+
+def _set_state(directives: 'list[tuple[int, str]]', parts: list[Part]) -> None:
+    """Gives each part the directives that hold for it, when the sample has one that does not stand at its top. In a file-scoped
+    namespace, which keeps its place, they are where they were."""
+    found = [(index, code) for index, code in directives if STATE_RE.match(code)]
+    if parts and any(parts[0].start < index and (parts[-1].kind != "file" or index < parts[-1].start) for index, _ in found):
+        for part in parts:
+            part.state = ["#nullable restore", "#pragma warning restore", *(code for index, code in found if index < part.start)]
+
+
+def parts_of(sample: Sample) -> 'tuple[list[csharp_names.Leading], list[Part]]':
     """The leading using and preprocessor directives, and the parts. A file-scoped namespace with all that follows it is the
     last one, of the kind file: only assembly attributes can stand before it."""
-    usings: 'list[tuple[int, str]]' = []
+    text = "\n".join(sample.lines)
+    leading, end = csharp_names.leading(text, csharp_text.masked(text))
+    pieces = list(_pieces(sample, text.count("\n", 0, end), end - text.rfind("\n", 0, end) - 1))
     parts: list[Part] = []
-    current: 'Part | None' = None
-    nesting, leading = 0, True
-    for index, line, code, in_literal in _pieces(sample):
-        stripped = code.strip()
-        directive = stripped.startswith("#")
-        continues = in_literal or nesting > 0 or (current is not None and current.is_open())
-        if leading and (directive or USING_RE.match(line)):
-            usings.append((index, line.strip()))
-            continue
-        leading = leading and not stripped
-        continues = continues or (directive and current is not None)
-        if not continues and stripped and FILE_SCOPED_NAMESPACE_RE.match(stripped):
-            return usings, [*parts, Part("file", index, [line, *sample.lines[index + 1:]])]
-        if continues and current is not None:
-            pass  # the line continues the current part
-        elif not stripped:
-            if current is None or current.kind != "statements":
+    for index, line, code in pieces:
+        last = parts[-1].kind if parts else None
+        if not parts or not (code.startswith("#") or parts[-1].is_open() or GOES_ON_RE.match(code)):
+            kind = _starts(code, last)
+            if kind == "file":
+                parts.append(Part(kind, index, [line, *sample.lines[index + 1:]]))
+                break
+            if kind:
+                parts.append(Part(kind, index))
+            elif last != "statements":
                 continue
-        else:
-            kind = _declaration_kind(stripped) or "statements"
-            if current is None or kind != "statements" or current.kind != "statements":
-                current = Part(kind, index)
-                parts.append(current)
-        current.add(index, line, stripped)
-        nesting += 0 if directive else _nesting(stripped)
-    return usings, parts
+        parts[-1].add(index, line, code)
+    _set_state([*((directive.line, directive.text) for directive in leading), *((index, code) for index, _, code in pieces)], parts)
+    return leading, parts
 
 
 def samples_of(readme: str, text: str, source: 'str | None' = None) -> 'tuple[list[Sample], int]':
@@ -282,11 +297,11 @@ def _line(sample: Sample, index: int) -> str:
 
 
 def _emit(sample: Sample, part: Part) -> list[str]:
-    """The lines of a part. The ones that were left out are empty."""
+    """The lines of a part, after the directives that hold for it. The lines that were left out are empty."""
     lines = []
     for previous, number, line in zip([part.numbers[0], *part.numbers], part.numbers, part.lines):
         lines += [""] * (number - previous - 1) + [line]
-    return [_line(sample, part.numbers[0]), *lines, "#line default"]
+    return [*part.state, _line(sample, part.numbers[0]), *lines, "#line default"]
 
 
 def symbols_of(target_framework: str) -> set[str]:
@@ -317,95 +332,143 @@ def _attribute_text(lines: list[str]) -> str:
                    if kind == csharp_text.LITERAL or kind == csharp_text.CODE and not character.isspace())
 
 
-def _without_repeated(sample: Sample, usings: 'list[tuple[int, str]]', parts: list[Part], seen: set[tuple]) -> list[Part]:
-    """The parts without the assembly attributes in `seen`, those of earlier samples, to which it adds the ones of this sample.
-    The same text is another attribute when a name in it is another alias. The directives after an attribute stay: a #nullable
-    holds for what follows."""
-    aliases = [match.groups() for _, line in usings if (match := ALIAS_RE.match(line))]
+def _declared(parts: list[Part]) -> csharp_names.Declared:
+    return csharp_names.Declared(csharp_text.masked("\n".join(part.lines), directives=False) for part in parts if part.kind in ("type", "file"))
+
+
+class Assembly:
+    """What the samples of a project have in common, as they are one assembly: the assembly attributes so far, the global using
+    aliases, each with its target and the number of the first sample that has one with its name (0 for a prelude), the types of
+    the preludes, and the namespaces of samples that a using directive names."""
+
+    def __init__(self, samples: Iterable[Sample] = (), preludes: Iterable[Sample] = ()):
+        self.attributes: set[tuple] = set()
+        self.namespaces: set[str] = set()
+        self.aliases: dict[str, tuple[str, int]] = {}
+        preludes = list(preludes)
+        self.prelude = _declared([part for prelude in preludes for part in parts_of(prelude)[1]]).under("ReadmeSamples")
+        for number, sample in [*((0, prelude) for prelude in preludes), *enumerate(samples, 1)]:
+            leading, parts = parts_of(sample)
+            declared = _declared(parts)
+            for directive in leading:
+                # A prelude compiles as it is, so all of its aliases are global ones.
+                if directive.alias and (directive.holds_for_all(declared) or directive.is_global and number == 0):
+                    name, target = directive.same_alias([(self.prelude, "ReadmeSamples")])
+                    self.aliases.setdefault(name, (target, number))
+
+    def alias_of_another(self, name: str, number: int) -> 'str | None':
+        """The target of the global alias with a name, when it is one of a prelude or of another sample than this one."""
+        target, owner = self.aliases.get(name, (None, number))
+        return None if owner == number else target
+
+    def namespaces_file(self) -> str:
+        """A file that declares these namespaces, as the using directive can only name a namespace that exists."""
+        return "".join(["// The namespaces of the samples that a using directive names, as a package can have them too.\n",
+                        *(f"namespace {name} {{ }}\n" for name in sorted(self.namespaces))])
+
+
+def _with_attributes(number: int, leading: 'list[csharp_names.Leading]', parts: list[Part],
+                     scopes: 'list[tuple[csharp_names.Declared, str]]', assembly: Assembly) -> list[Part]:
+    """The parts with full names in the assembly attributes, and without the attributes that an earlier sample has. The same
+    text is another attribute when a name in it is another alias, or a type that only one of the samples declares. An alias of
+    the sample goes by its name for attributes when another sample has a global one with its name."""
+    own_aliases = dict(directive.same_alias(scopes) for directive in leading if directive.alias)
+    aliases = {name: target for name, (target, _) in assembly.aliases.items()} | own_aliases
+    renamed = [name for name, target in own_aliases.items() if assembly.alias_of_another(name, number) not in (None, target)]
     kept, own = [], set()
     for part in parts:
         if part.kind == "assembly":
-            codes = _codes(part.lines)
-            end = len(codes) - sum(1 for _ in itertools.takewhile(lambda code: code.lstrip().startswith("#"), reversed(codes)))
-            words = set(re.findall(r"\w+", " ".join(codes[:end])))
-            used = tuple((name, "".join(target.split())) for name, target in aliases
-                         if words & {name, name.removesuffix("Attribute")})
-            attribute = (_attribute_text(part.lines[:end]), used)
-            own.add(attribute)
-            if attribute in seen:
-                if end == len(part.lines):
-                    continue
-                part = part.cut(end, part.kind)
+            text = "\n".join(part.lines)
+            code = csharp_text.masked(text, directives=False, holes=True)
+            lines = [line for line, without in zip(part.lines, _codes(part.lines)) if not DIRECTIVE_RE.match(without)]
+            own.add(attribute := (_attribute_text(lines), csharp_names.declared_names(code, scopes),
+                                  frozenset(alias for alias in aliases.items() if csharp_names.alias_places(code, alias[0]))))
+            if attribute in assembly.attributes:
+                continue
+            text = csharp_names.with_prefix(text, code, renamed, WRAPPER)
+            part.lines = csharp_names.full_names(text, csharp_text.masked(text, directives=False), scopes).split("\n")
         kept.append(part)
-    seen |= own
+    assembly.attributes |= own
     return kept
 
 
-def _outer_namespaces(lines: Iterable[str]) -> list[str]:
-    """The names of the namespaces in the lines that stand in no other one: the name of a nested one means nothing to an assembly
-    attribute."""
-    names, depth = [], 0
-    for match in NAMESPACE_RE.finditer("\n".join(code for code in _codes(lines) if not DIRECTIVE_RE.match(code))):
-        if not match.group(1):
-            depth += 1 if match.group() == "{" else -1
-        elif depth == 0:
-            names.append(match.group(1))
-    return names
+def _moved(sample: Sample, leading: 'list[csharp_names.Leading]', directive: csharp_names.Leading, text: str) -> list[str]:
+    """A using directive for another place, where the #nullable and #pragma warning directives hold that stand before it in the
+    sample. After it, those of the whole top hold again."""
+    states = [(item.line, item.text) for item in leading if STATE_RE.match(item.text)]
+    if not states:
+        return [_line(sample, directive.line), text]
+    reset = ["#nullable restore", "#pragma warning restore"]
+    return [*reset, *(state for line, state in states if line < directive.line), _line(sample, directive.line), text, "#line default",
+            *reset, *(state for _, state in states)]
 
 
-def _usings_of_attributes(namespace: str, parts: list[Part]) -> list[str]:
-    """The using directives with which the assembly attributes of a sample find its types. Without a namespace a consumer's types
-    are in the global one, and here in that of the sample. A type in a namespace of the sample goes by its full name."""
-    text = "\n".join(code for part in parts if part.kind == "assembly" for code in _codes(part.lines)
-                     if not DIRECTIVE_RE.match(code))
-    if not text:
+def _top(sample: Sample, number: int, leading: 'list[csharp_names.Leading]', parts: list[Part],
+         scopes: 'list[tuple[csharp_names.Declared, str]]', assembly: Assembly) -> 'tuple[list[str], list[str]]':
+    """The directives for the top of the file, with full names for what the sample declares, and the ones for the top of its
+    namespace. An alias that is a global one of another sample is left out. When the other one has another target, the alias goes
+    into the namespace, where it comes first, and stands at the top by another name for the assembly attributes. That one and a
+    global using that is for this sample only come last, as C# wants the global ones first."""
+    first, last, inside = [], [], []
+    for directive in leading:
+        name, target = directive.same_alias(scopes)
+        other = assembly.alias_of_another(name, number)
+        if other == target:
+            continue
+        text, namespace = directive.with_full_names(scopes)
+        assembly.namespaces.update([namespace] if namespace else [])
+        if other:
+            text = text.removeprefix("global ")
+            inside += _moved(sample, leading, directive, text)
+            if any(part.kind == "assembly" for part in parts):
+                last += _moved(sample, leading, directive, directive.with_prefix(text, WRAPPER))
+        elif directive.holds_for_all(scopes[0][0]):
+            first += [_line(sample, directive.line), text]
+        elif directive.is_global:
+            last += _moved(sample, leading, directive, text)
+        else:
+            first += [_line(sample, directive.line), text]
+    return [*first, *last, *["#line default"] * bool(first or last)], [*inside, *["#line default"] * bool(inside)]
+
+
+def _usings_for_attributes(parts: list[Part], scopes: 'list[tuple[csharp_names.Declared, str]]') -> list[str]:
+    """The using directives for the names in assembly attributes that stay as they are: the one of an attribute, as in
+    [Category(Category.Slow)], and the names in an interpolated string, where a full name does not fit."""
+    if not any(part.kind == "assembly" for part in parts):
         return []
-    names = [name for part in parts if part.kind in ("type", "file") for name in _outer_namespaces(part.lines)]
-    roots = [name.partition(".")[0] for name in names
-             if re.search(rf"(?<![\w.]){re.escape(name.replace('@', ''))}\.", text.replace("@", ""))]
-    return [f"using {namespace};", *(f"using {root} = {namespace}.{root};" for root in dict.fromkeys(roots))]
+    return [f"using global::{scope};" for declared, scope in scopes if any("." not in name for name in declared.types)]
 
 
-def render(sample: Sample, number: int, assembly_attributes: 'set[tuple] | None' = None) -> str:
-    """The generated C# file of one sample for its symbols. `assembly_attributes` holds those of the samples before it."""
-    usings, parts = parts_of(sample)
-    parts = _without_repeated(sample, usings, parts, set() if assembly_attributes is None else assembly_attributes)
-    # The compiler turns nullable off in a generated file, whatever the project says.
-    out = ["// <auto-generated/>", f"// Sample {number} of {sample.readme}, written by readme_samples.py.",
-           "#nullable enable", *_checked_symbols(sample)]
+def _file(sample: Sample, namespace: str, part: Part, usings: list[str]) -> list[str]:
+    """The lines of a file-scoped namespace, which gets the name of the sample's namespace in front, with these using directives
+    at its top."""
+    match = FILE_SCOPED_NAMESPACE_RE.match(part.lines[0])
+    start, rest = f"{match.group(1)}namespace {namespace}.{match.group(2)};", part.lines[0][match.end():]
+    part.lines[0] = " " * match.end() + rest if usings else start + rest
+    return [*([_line(sample, part.numbers[0]), start, *usings] if usings else []), *_emit(sample, part)]
+
+
+def render(sample: Sample, number: int, assembly: 'Assembly | None' = None) -> str:
+    """The generated C# file of one sample for its symbols, in the assembly with the samples before it."""
+    assembly = assembly or Assembly()
     namespace = f"ReadmeSamples.Sample{number:03}"
-    if usings:
-        top = Part("usings", usings[0][0])
-        for index, line in usings:
-            top.add(index, line, line)
-        out += _emit(sample, top)
-    out += _usings_of_attributes(f"global::{namespace}", parts)
+    leading, parts = parts_of(sample)
+    scopes = [(_declared(parts), namespace), (assembly.prelude, "ReadmeSamples")]
+    parts = _with_attributes(number, leading, parts, scopes, assembly)
+    kinds = {kind: [line for part in parts if part.kind == kind for line in _emit(sample, part)]
+             for kind in ("assembly", "type", "member", "statements")}
+    top, usings = _top(sample, number, leading, parts, scopes, assembly)
+    out = [f"// Sample {number} of {sample.readme}, written by readme_samples.py.", *_checked_symbols(sample),
+           *top, *_usings_for_attributes(parts, scopes), *kinds["assembly"]]
     if parts and parts[-1].kind == "file":
-        first = parts[-1].lines[0]
-        parts[-1].lines[0] = FILE_SCOPED_NAMESPACE_RE.sub(lambda m: f"{m.group(1)}namespace {namespace}.{m.group(2)};", first, count=1)
-        for part in parts:
-            out += _emit(sample, part)
-        return "\n".join(out) + "\n"
-    for part in parts:
-        if part.kind == "assembly":
-            out += _emit(sample, part)
-    out += [f"namespace {namespace}", "{"]
-    for part in parts:
-        if part.kind == "type":
-            out += _emit(sample, part)
-    members = [part for part in parts if part.kind == "member"]
-    statements = [part for part in parts if part.kind == "statements"]
-    if members or statements:
-        out += ["public partial class Sample : global::ReadmeSamples.Prelude", "{"]
-        for part in members:
-            out += _emit(sample, part)
-        if statements:
-            out += ["public async global::System.Threading.Tasks.Task RunAsync()", "{"]
-            for part in statements:
-                out += _emit(sample, part)
-            out += ["}"]
+        return "\n".join([*out, *_file(sample, namespace, parts[-1], usings)]) + "\n"
+    out += [f"namespace {namespace}", "{", *usings, *kinds["type"]]
+    if kinds["member"] or kinds["statements"]:
+        out += [f"public partial class {WRAPPER} : global::ReadmeSamples.Prelude", "{", *kinds["member"]]
+        if kinds["statements"]:
+            out += [f"public async global::System.Threading.Tasks.Task {WRAPPER}Async()", "{", *kinds["statements"], "}"]
         out += ["}"]
-    return "\n".join(out + ["}"]) + "\n"
+    return "\n".join([*out, "}"]) + "\n"
 
 
 def _shared_condition(condition: 'str | None') -> 'str | None':
@@ -425,15 +488,17 @@ def package_references(smoke_project: ET.Element, package: str, version: str) ->
     """The smoke project's package references as (condition, name, version), the packages of this repository at the packed
     version. A condition on the target framework, on the item or its item group, is kept (both, when both have one): the smoke
     project gives a dependency a version per framework that way (dpfa Proj0028 puts it on the group). So is one on the native
-    publish, and MSBuild then leaves out what only that needs."""
+    publish, and MSBuild then leaves out what only that needs. Raises ValueError for a reference that only changes another one."""
     references = []
     for group in smoke_project.iter("ItemGroup"):
         group_condition = _shared_condition(group.get("Condition"))
         for item in group.findall("PackageReference"):
-            name = item.get("Include", "")
+            name = item.get("Include")
+            if not name:
+                raise ValueError("it updates or removes a package reference, which the samples can't take over")
             condition = _both(group_condition, _shared_condition(item.get("Condition")))
             own = name == package or name.startswith(f"{package}.")
-            references.append((condition, name, version if own else item.get("Version", "")))
+            references.append((condition, name, version if own else item.get("Version") or item.findtext("Version", "")))
     return references
 
 
@@ -474,7 +539,8 @@ def _reference_groups(references: 'list[tuple[str | None, str, str]]') -> str:
 
 
 def project(smoke_project: ET.Element, package: str, version: str, frameworks: str, framework: str) -> str:
-    """The generated project file for one test framework. Raises ValueError for a smoke project that imports an SDK."""
+    """The generated project file for one test framework. Raises ValueError for a smoke project with something that the samples
+    can't take over."""
     preludes = "\n".join(f"""    <Compile Include="../../{name}" Condition="Exists('../../{name}')" />"""
                          for name in (f"{PRELUDE}.cs", f"{PRELUDE}.{framework}.cs"))
     sdk, sdk_elements = _sdks(smoke_project)
@@ -487,15 +553,19 @@ def project(smoke_project: ET.Element, package: str, version: str, frameworks: s
     <IsPackable>false</IsPackable>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <WarningsAsErrors>$(WarningsAsErrors);nullable</WarningsAsErrors>
+    <WarningsAsErrors>$(WarningsAsErrors);nullable;CS0612;CS0618</WarningsAsErrors>
     <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
     <RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <AnalysisLevel>latest</AnalysisLevel>
+    <NoWarn>1701;1702</NoWarn>
+    <DiscoverGlobalAnalyzerConfigFiles>false</DiscoverGlobalAnalyzerConfigFiles>
+    <EnforceCodeStyleInBuild>false</EnforceCodeStyleInBuild>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="*.g.cs" />
-    <Compile Include="./$(TargetFramework)/*.g.cs" />
+    <Compile Include="*.cs" />
+    <Compile Include="./$(TargetFramework)/*.cs" />
 {preludes}
   </ItemGroup>
 {_reference_groups(package_references(smoke_project, package, version))}
@@ -508,6 +578,17 @@ def readmes(root: str) -> list[str]:
     found = ["README.md"] if os.path.isfile(os.path.join(root, "README.md")) else []
     found += sorted(os.path.relpath(path, root).replace(os.sep, "/")
                     for path in glob.glob(os.path.join(root, "src", "*", "README.md")))
+    return found
+
+
+def preludes_of(root: str, framework: str) -> list[Sample]:
+    """The prelude files for a test framework that the repository has, read as samples."""
+    found = []
+    for name in (f"{PRELUDE}.cs", f"{PRELUDE}.{framework}.cs"):
+        path = os.path.join(root, "tests", name)
+        if os.path.isfile(path):
+            with open(path, encoding="utf-8-sig") as handle:
+                found.append(Sample(name, 1, handle.read().splitlines()))
     return found
 
 
@@ -548,13 +629,16 @@ def write(root: str, package: str, version: str, tests: dict[str, str]) -> 'tupl
         smoke = os.path.join(root, "tests", name)
         chosen = [sample for sample in samples if sample.compiles_in(framework, tests)]
         counts[framework] = len(chosen)
+        preludes = preludes_of(root, framework)
         files = {}
         for target_framework in target_frameworks.split():
-            attributes: set[tuple] = set()
             symbols = symbols_of(target_framework)
-            for number, sample in enumerate(chosen, 1):
-                files[f"{target_framework}/Sample{number:03}.g.cs"] = render(sample.with_symbols(symbols), number, attributes)
-        files["Prelude.g.cs"] = "// <auto-generated/>\nnamespace ReadmeSamples\n{\npublic partial class Prelude\n{\n}\n}\n"
+            compiled = [sample.with_symbols(symbols) for sample in chosen]
+            assembly = Assembly(compiled, [prelude.with_symbols(symbols) for prelude in preludes])
+            for number, sample in enumerate(compiled, 1):
+                files[f"{target_framework}/Sample{number:03}.cs"] = render(sample, number, assembly)
+            files[f"{target_framework}/Namespaces.cs"] = assembly.namespaces_file()
+        files["Prelude.cs"] = "namespace ReadmeSamples\n{\npublic partial class Prelude\n{\n}\n}\n"
         try:
             files["ReadmeSamples.csproj"] = project(ET.parse(os.path.join(smoke, f"{name}.csproj")).getroot(), package, version,
                                                     target_frameworks, framework)
@@ -567,6 +651,8 @@ def write(root: str, package: str, version: str, tests: dict[str, str]) -> 'tupl
                 handle.write(text)
         # One for all: the smoke tests have the same one, a family template, and its relative paths count from tests/<folder>.
         shutil.copyfile(os.path.join(smoke, "NuGet.config"), os.path.join(output, "NuGet.config"))
+    with open(os.path.join(output, ".editorconfig"), "w", encoding="utf-8", newline="\n") as handle:
+        handle.write("root = true\n")
     return counts, skipped
 
 

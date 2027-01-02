@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **The analyzers run on the README samples**, with their default settings, as in a consumer's project. A TUnit assertion
+  without `await` only gave a warning, as the samples counted as generated code. The use of something obsolete is an error now.
+
+### Fixed
+
+- The `using` directives of a README sample can name what the sample declares: a type, as in `using static Helpers;`, or a
+  namespace. They can also stand together on a line, take two lines, and have an alias of any type, also with `unsafe`.
+- A README sample can have the same `using` alias as a `global using` in another sample, or one with the same name for
+  something else. Two samples can have the same `global using` of something that each of them declares.
+- An assembly attribute in a README sample can use the types of `ReadmeSamples.Prelude.cs`, and a type of its own sample by
+  its short name with a `using` for its namespace. A type that is missing in one of the samples with the same attribute is
+  an error there. Only the first of those samples was checked.
+- These can be in a README sample: a line with only a string, the value of a property or a call on the line after its `}`, a
+  variable with the name `record` or `with`, and a type with the name `Sample`.
+- A README sample can declare a `union` and a `closed` class, new in C# 15.
+- A `#nullable` or `#pragma warning` in a README sample holds for the code after it. It could count for other code, as the
+  parts of a sample change places.
+- The README samples take the version of a package from a `<Version>` element too, and a `PackageReference` with `Update` or
+  `Remove` in a smoke test project is a clear error.
+
 ## [2.1.0] - 2027-01-02: packages and tests for more test frameworks
 
 Minor release. The defaults stay as they are, so a package repository changes nothing but its pins, which Renovate updates.

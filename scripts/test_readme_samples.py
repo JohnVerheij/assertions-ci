@@ -20,8 +20,19 @@ def _sample(*lines, first_line=10, symbols=()):
 
 
 def _kinds(*lines):
-    usings, parts = rs.parts_of(_sample(*lines))
-    return [text for _, text in usings], [(part.kind, part.start, part.lines) for part in parts]
+    leading, parts = rs.parts_of(_sample(*lines))
+    return ["global " * directive.is_global + directive.text for directive in leading], [(part.kind, part.start, part.lines) for part in parts]
+
+
+def _render(*samples, prelude=()):
+    """The generated file of each sample, which is a list of lines, in one assembly."""
+    samples = [_sample(*lines) for lines in samples]
+    assembly = rs.Assembly(samples, [_sample(*prelude)])
+    return [rs.render(sample, number, assembly) for number, sample in enumerate(samples, 1)]
+
+
+def _usings(text):
+    return [line for line in text.split("\n") if line.startswith(("using ", "global "))]
 
 
 class SamplesOfTests(unittest.TestCase):
@@ -149,6 +160,40 @@ class PartsTests(unittest.TestCase):
             with self.subTest(lines=lines):
                 self.assertEqual([(kind, start) for kind, start, _ in _kinds(*lines)[1]], parts)
 
+    def test_every_kind_of_type(self):
+        for line in ("union Pet(Cat, Dog);", "public closed class A { }", "record R(int X);", "public partial record struct S;", "record @event;", "delegate void D();",
+                     "unsafe delegate int* D();"):
+            with self.subTest(line=line):
+                self.assertEqual([kind for kind, _, _ in _kinds(line)[1]], ["type"])
+        for line in ("record = union;", "record.Run();", "union.Run();", "union += 1;", "delegate*<int, void> p = null;"):
+            with self.subTest(line=line):
+                self.assertEqual([kind for kind, _, _ in _kinds(line)[1]], ["statements"])
+        self.assertEqual([kind for kind, _, _ in _kinds("public delegate * <int> P;")[1]], ["member"])
+
+    def test_a_line_with_only_a_string_is_code(self):
+        for lines in (('"a"', ".Run();"), (Q, "  a", "  " + Q + ".Run();"), ("Run();", '"b"', ".Run();")):
+            with self.subTest(lines=lines):
+                self.assertEqual(_kinds(*lines)[1], [("statements", 0, list(lines))])
+
+    def test_two_usings_on_a_line(self):
+        self.assertEqual(_kinds("using X; using static Y.Z; // c", "Run();"), (["using X;", "using static Y.Z;"], [("statements", 1, ["Run();"])]))
+
+    def test_a_using_over_two_lines_and_code_on_the_line_of_a_using(self):
+        self.assertEqual(_kinds("using Map =", "    List<int>; var a = 1;", "Run();"),
+                         (["using Map =\n    List<int>;"], [("statements", 1, [" " * 14 + " var a = 1;", "Run();"])]))
+
+    def test_a_line_that_goes_on_with_the_member_before_it(self):
+        for line in ("    = [1, 2];", "    .Build();", "    ?? new X();", "    ;", "with { Y = 1 };", "switch", ", Q = 1;", ": null;", "| A.B;", "& A.B;", "^ A.B;", "% 2;", "< 2;", "> 2;"):
+            with self.subTest(line=line):
+                lines = ["public X P { get; }", line]
+                self.assertEqual(_kinds(*lines, "Run();")[1], [("member", 0, [*lines, *(["Run();"] if line == "switch" else [])]), *([("statements", 2, ["Run();"])] if line != "switch" else [])])
+        self.assertEqual(_kinds("public X P { get; }", "with // c", "{ Y = 1 };", "Run();")[1], [("member", 0, ["public X P { get; }", "with // c", "{ Y = 1 };"]), ("statements", 3, ["Run();"])])
+        self.assertEqual([kind for kind, _, _ in _kinds("public X P { get; }", "switch (a) { }", "class T { }")[1]], ["member", "statements", "type"])
+        # A variable can have the name with.
+        for line in ("with = 1;", "with++;", "with.Run();", "with(1);", "with [0] = 1;"):
+            with self.subTest(line=line):
+                self.assertEqual([kind for kind, _, _ in _kinds("public X P { get; }", line)[1]], ["member", "statements"])
+
     def test_static_readonly_field_then_statements(self):
         _, parts = _kinds("static readonly Filter F = Filter.All(", "    A,", "    B);", "",
                           "await Assert.That(c).Has(F);")
@@ -198,7 +243,7 @@ class PartsTests(unittest.TestCase):
     def test_a_block_comment_and_a_region_are_blank(self):
         sample = _sample("/* a", "#if X", "using Y;", "b */ using Z; /* c", "*/ /* d */ int e = 1; // f /* g", "  # region it's (", "#endregion")
         self.assertEqual(sample.lines, ["    ", "     ", "        ", "     using Z;     ", "           int e = 1; // f /* g", "", ""])
-        self.assertEqual(rs.parts_of(sample)[0], [(3, "using Z;")])
+        self.assertEqual([(directive.line, directive.text) for directive in rs.parts_of(sample)[0]], [(3, "using Z;")])
 
     def test_a_directive_behind_a_comment_stays_for_the_compiler(self):
         self.assertEqual(_sample("/* a */ #define X", "/* b", "*/ #nullable enable // c").lines, ["/* a */ #define X", "    ", "*/ #nullable enable // c"])
@@ -291,102 +336,256 @@ class RenderTests(unittest.TestCase):
     def test_statements_compile_in_an_async_method(self):
         text = rs.render(_sample("using X;", "await Run();"), 3)
         self.assertEqual(text, "\n".join([
-            "// <auto-generated/>", "// Sample 3 of README.md, written by readme_samples.py.", "#nullable enable",
+            "// Sample 3 of README.md, written by readme_samples.py.",
             '#line 10 "README.md"', "using X;", "#line default",
             "namespace ReadmeSamples.Sample003", "{",
-            "public partial class Sample : global::ReadmeSamples.Prelude", "{",
-            "public async global::System.Threading.Tasks.Task RunAsync()", "{",
+            "public partial class __ReadmeSample : global::ReadmeSamples.Prelude", "{",
+            "public async global::System.Threading.Tasks.Task __ReadmeSampleAsync()", "{",
             '#line 11 "README.md"', "await Run();", "#line default", "}", "}", "}"]) + "\n")
 
-    def test_nullable_is_on_before_a_sample_can_turn_it_off(self):
-        text = rs.render(_sample("#nullable disable", "await Run();"), 1)
-        self.assertLess(text.index("#nullable enable"), text.index("#nullable disable"))
-        self.assertLess(text.index("#nullable disable"), text.index("await Run();"))
+    def test_a_sample_is_no_generated_code_for_the_analyzers(self):
+        # The analyzers of the test framework then find a missing await, which is what a reader would copy.
+        self.assertNotIn("auto-generated", rs.render(_sample("await Run();"), 1))
 
-    def test_a_sample_with_a_file_scoped_namespace_has_nullable_on(self):
-        self.assertIn("\n#nullable enable\n", rs.render(_sample("namespace My;", "class T { }"), 1))
+    def test_a_directive_holds_for_what_stands_after_it_in_the_sample(self):
+        restore = "#nullable restore\n#pragma warning restore\n"
+        text = rs.render(_sample("#pragma warning disable A // [", "using X;", "Run();", "#nullable disable", "class T { }", "#region b", "# pragma  warning disable B",
+                                 "Run();", "#pragma checksum"), 1)
+        top = restore + "#pragma warning disable A // [\n"
+        self.assertIn(top + "#nullable disable\n#line 14 ", text)
+        self.assertIn("{\n" + top + '#line 12 "README.md"\nRun();\n#nullable disable\n#line default\n'
+                      + top + '#nullable disable\n# pragma  warning disable B\n#line 17 "README.md"\nRun();', text)
+        file = rs.render(_sample("[assembly: A]", "#nullable disable", "namespace My;", "class T { }"), 1)
+        self.assertIn(restore + '#nullable disable\n#line 12 "README.md"\nnamespace ', file)
+        # In the namespace itself, which is the last part and keeps its place, a directive is where it was.
+        self.assertNotIn("restore", rs.render(_sample("[assembly: A]", "namespace My;", "#nullable disable", "class T { }"), 1))
+
+    def test_a_using_directive_in_another_place_keeps_its_directives(self):
+        top = ("#nullable enable // a", "global using A = List<T?>;", "#nullable disable", "using B = X.B;", "#pragma warning disable C", "class T { }")
+        reset = "#nullable restore\n#pragma warning restore\n"
+        moved = [f'{reset}#nullable enable // a\n#line 11 "README.md"\nusing A = List<global::ReadmeSamples.Sample00{{}}.T?>;\n#line default\n{reset}',
+                 f'{reset}#nullable enable // a\n#nullable disable\n#line 13 "README.md"\nusing B = X.B;\n#line default\n{reset}']
+        after = "#nullable enable // a\n#nullable disable\n#pragma warning disable C\n#line default\n"
+        self.assertIn(f'#pragma warning disable C\n{moved[0].format(1)}{after}namespace ', rs.render(_sample(*top), 1))
+        # The same for an alias that goes into the namespace.
+        text = _render(("global using B = X.Other;",), top)[1]
+        self.assertIn(f"{{\n{moved[1]}{after}", text)
+        self.assertIn(moved[0].format(2), text[:text.index("\nnamespace ")])
+
+    def test_directives_at_the_top_only_hold_for_the_whole_file(self):
+        self.assertNotIn("restore", rs.render(_sample("#nullable disable", "using X;", "#pragma warning disable A", "Run();", "class T { }"), 1))
 
     def test_members_compile_in_the_class_without_a_method(self):
         text = rs.render(_sample("public int X => 1;"), 1)
-        self.assertIn("public partial class Sample", text)
-        self.assertNotIn("RunAsync", text)
+        self.assertIn("public partial class __ReadmeSample ", text)
+        self.assertNotIn("__ReadmeSampleAsync", text)
 
     def test_types_only_need_no_class(self):
         text = rs.render(_sample("[assembly: A]", "public class T { }"), 1)
-        self.assertNotIn("class Sample", text)
+        self.assertNotIn("class __ReadmeSample", text)
         self.assertLess(text.index("[assembly: A]"), text.index("namespace ReadmeSamples.Sample001"))
         self.assertLess(text.index("namespace ReadmeSamples.Sample001"), text.index("public class T { }"))
 
     def test_an_assembly_attribute_is_in_one_sample_only(self):
-        seen = set()
-        first, second, third = (rs.render(_sample(*lines), 1, seen) for lines in (
+        first, second, third = _render(
             ("[assembly: A(1)]", "namespace My;", "class T { }"),
             ("[assembly:  A(1)]", "[assembly: B]", "namespace My;", "class T { }"),
-            ("[assembly: A(1)]", "class T { }")))
+            ("[assembly: A(1)]", "class T { }"))
         self.assertIn('#line 10 "README.md"\n[assembly: A(1)]\n#line default\n#line 11 "README.md"\nnamespace ', first)
         self.assertNotIn("A(1)", second + third)
         self.assertIn("[assembly: B]", second)
         self.assertIn("class T { }", third)
 
-    def attributes(self, *samples):
-        """The generated files of samples that end with the attribute [assembly: A("x")]."""
-        seen = set()
-        return [rs.render(_sample(*lines, '[assembly: A("x")]'), 1, seen) for lines in samples]
+    def has_attribute(self, *samples, prelude=()):
+        """Which of the files of samples that end with the attribute [assembly: A("x")] have it."""
+        return ['[assembly: A("x")]' in text for text in _render(*((*lines, '[assembly: A("x")]') for lines in samples), prelude=prelude)]
 
     def test_an_assembly_attribute_with_a_name_of_another_alias_is_another_one(self):
         for name in ("A", "AAttribute"):
             with self.subTest(name=name):
-                files = self.attributes((f"using {name} = X.One;",), (f"using {name} = X.Two;",), (f"global using {name}=X.One;",), ())
-                self.assertEqual(['[assembly: A("x")]' in text for text in files], [True, True, False, True])
+                self.assertEqual(self.has_attribute((f"using {name} = X.One;",), (f"using {name} = X.Two;",), (f"using {name}=X.One;",), ()), [True, True, False, True])
+
+    def test_a_global_alias_is_one_of_every_sample(self):
+        self.assertEqual(self.has_attribute((), ("global using A = X.One;",), ("using A = X.One;",)), [True, False, False])
+        self.assertEqual(self.has_attribute((), ("using A = X.One;",), prelude=("global using A = X.One;",)), [True, False])
 
     def test_an_alias_that_an_assembly_attribute_does_not_use_does_not_count(self):
-        files = self.attributes(("using B = X.One;",), ("using B = X.Two;",), ("using X;",))
-        self.assertEqual(['[assembly: A("x")]' in text for text in files], [True, False, False])
+        self.assertEqual(self.has_attribute(("using B = X.One;",), ("using B = X.Two;",), ("using X;",), ("using X; // or using A = Y;",)), [True, False, False, False])
+        # The name of a property is no alias.
+        texts = _render(("[assembly: B(A = 1)]",), ("using A = X.One;", "[assembly: B(A = 1)]"))
+        self.assertEqual(["[assembly: B(A = 1)]" in text for text in texts], [True, False])
+
+    def test_a_repeated_assembly_attribute_stays_in_a_sample_without_its_type(self):
+        # The type is missing there, and the compiler has to say so. Samples that all declare it are one file shown twice.
+        attribute = "[assembly: A(typeof(Db), Size = 1)]"
+        for declaration in ("class Db { }", "record struct Db(int X);", "delegate List<int> Db(int x);", "union Db(A, B);", "namespace My { class Db { } }",
+                            "class AAttribute { }"):
+            with self.subTest(declaration=declaration):
+                self.assertEqual(["[assembly" in text for text in _render(*[(attribute, line) for line in (declaration, declaration, "", "", declaration)])],
+                                 [True, False, True, False, False])
+        for declaration in ("class Size { }", "class Other { }", "class D { }", "class Db<T> { }", "class A { }"):
+            with self.subTest(declaration=declaration):
+                self.assertEqual(["[assembly" in text for text in _render((attribute, declaration), (attribute,))], [True, False])
+        hole = '[assembly: A($"{nameof(Db)} Other")]'
+        self.assertEqual(["[assembly" in text for text in _render((hole, "class Db { }"), (hole, "class Db { }", "class Other { }"), (hole,))], [True, False, True])
+        self.assertEqual(["[assembly" in text for text in _render((attribute,), (attribute, "class Db { }"), prelude=("namespace ReadmeSamples;", "class Db { }"))], [True, False])
 
     def test_the_directives_after_an_assembly_attribute_that_is_left_out_stay(self):
         lines = ("using X;", "[assembly: A(", "    1)]", "#nullable disable", "[assembly: B] /*", "# c */", "class T { }")
-        seen = set()
-        first, second = (rs.render(_sample(*lines), 1, seen) for _ in range(2))
-        self.assertIn('#line 11 "README.md"\n[assembly: A(\n    1)]\n#nullable disable\n#line default\n#line 14 "README.md"\n'
-                      '[assembly: B]   \n#line default\nnamespace ', first)
-        self.assertIn('using X;\n#line default\n#line 13 "README.md"\n#nullable disable\n#line default\nnamespace ', second)
+        first, second = _render(lines, lines)
+        restore = "#nullable restore\n#pragma warning restore\n"
+        self.assertIn(restore + '#line 11 "README.md"\n[assembly: A(\n    1)]\n#nullable disable\n#line default\n'
+                      + restore + '#nullable disable\n#line 14 "README.md"\n[assembly: B]   \n#line default\nnamespace ', first)
+        self.assertIn("using X;\n#line default\nnamespace ", second)
+        self.assertIn(restore + '#nullable disable\n#line 16 "README.md"\nclass T { }', second)
 
-    def test_comments_and_spaces_in_a_repeated_assembly_attribute_do_not_count(self):
-        seen = set()
-        texts = [rs.render(_sample(*lines), 1, seen) for lines in (
+    def test_comments_spaces_and_directives_in_a_repeated_assembly_attribute_do_not_count(self):
+        texts = _render(
             ('[assembly: A("a // b", 1)] // once',), ('[assembly:A("a // b",1)]',), ("[assembly: A( // the name", '    "a // b", /* the', "    number */ 1)]"),
-            ('[assembly: A("a // c", 1)]',), ('[assembly: A("a  // b", 1)]',), ('[assembly: A(@"a', 'b")]',), ('[assembly: A(@"a', '', 'b")]',))]
-        self.assertEqual(["[assembly" in text for text in texts], [True, False, False, True, True, True, True])
+            ("[assembly: A(", "#pragma warning disable X", '"a // b", 1)]'),
+            ('[assembly: A("a // c", 1)]',), ('[assembly: A("a  // b", 1)]',), ('[assembly: A(@"a', 'b")]',), ('[assembly: A(@"a', '', 'b")]',))
+        self.assertEqual(["[assembly" in text for text in texts], [True, False, False, False, True, True, True, True])
 
     def test_an_assembly_attribute_twice_in_one_sample_stays(self):
-        seen = set()
-        self.assertEqual(rs.render(_sample("[assembly: A]", "[assembly: A]"), 1, seen).count("[assembly: A]"), 2)
-        self.assertNotIn("[assembly: A]", rs.render(_sample("[assembly: A]", "[assembly: A]"), 2, seen))
+        first, second = _render(*[("[assembly: A]", "[assembly: A]")] * 2)
+        self.assertEqual((first.count("[assembly: A]"), second.count("[assembly: A]")), (2, 0))
 
-    def test_an_assembly_attribute_finds_the_types_of_its_sample(self):
-        attribute = "[assembly: A(typeof(%s))]"
-        for lines, expected in (
-            ((attribute % "T", "class T { }"), []),
-            ((attribute % "My.Tests.T", "namespace My.Tests;", "class T { }"), ["using My = global::ReadmeSamples.Sample002.My;"]),
-            ((attribute % "My.Tests.T", "namespace My.Tests", "{", "class T { }", "}"), ["using My = global::ReadmeSamples.Sample002.My;"]),
-            ((attribute % "My.Other", "namespace My.Tests;"), []),
-            ((attribute % "Your.My.Tests.T", "namespace My.Tests;"), []),
-            ((attribute % "@My.@event.T", "namespace My.@event;"), ["using My = global::ReadmeSamples.Sample002.My;"]),
-            ((attribute % "@event.T", "namespace @event { class T { } }"), ["using @event = global::ReadmeSamples.Sample002.@event;"]),
-            ((attribute % "B.T", "namespace A { } namespace B { class T { } }"), ["using B = global::ReadmeSamples.Sample002.B;"]),
-            ((attribute % "A.B.T", "namespace A { namespace B { class T { } } }"), ["using A = global::ReadmeSamples.Sample002.A;"]),
+    def test_an_assembly_attribute_has_the_full_name_of_a_type_of_its_sample(self):
+        for lines, name in (
+            (("class T { }",), "T"),
+            (("namespace My.Tests;", "class T { }"), "My.Tests.T"),
+            (("namespace My.Tests", "{", "class T { }", "}"), "My.Tests.T"),
+            (("namespace @event { class T { } }",), "@event.T"),
         ):
-            with self.subTest(lines=lines):
-                text = rs.render(_sample("using X;", *lines), 2)
-                usings = [line for line in text.split("\n") if line.startswith("using ")]
-                self.assertEqual(usings, ["using X;", "using global::ReadmeSamples.Sample002;", *expected])
-        self.assertNotIn("using", rs.render(_sample("class T { }"), 1))
+            with self.subTest(name=name):
+                text, = _render((f"[assembly: A(typeof({name}))]", *lines))
+                self.assertIn(f"\n[assembly: A(typeof(global::ReadmeSamples.Sample001.{name}))]\n", text)
+        text, = _render(("[assembly: A(", "    typeof(Shared), typeof(Other))]"), prelude=("namespace ReadmeSamples { class Shared { } }", "class Other { }"))
+        self.assertIn('#line 10 "README.md"\n[assembly: A(\n    typeof(global::ReadmeSamples.Shared), typeof(Other))]\n', text)
 
-    def test_a_nested_namespace_is_not_the_name_that_an_assembly_attribute_uses(self):
-        text = rs.render(_sample("using Modes = X.Modes;", "[assembly: A(Modes.Default)]", "namespace Outer", "{", "#pragma warning disable X // {",
-                                 "    namespace Modes { public class T { } }", "}"), 1)
-        self.assertEqual([line for line in text.split("\n") if line.startswith("using ")],
-                         ["using Modes = X.Modes;", "using global::ReadmeSamples.Sample001;"])
+    def test_a_using_has_the_full_name_of_a_type_of_the_sample(self):
+        for using, expected in (
+            ("using static Helpers;", "using static global::ReadmeSamples.Sample001.Helpers;"),
+            ("global  using H = Helpers; // the helpers", "using H = global::ReadmeSamples.Sample001.Helpers;"),
+            ("global  using S = Shared;", "global using S = global::ReadmeSamples.Shared;"),
+            ("using L = System.Collections.Generic.List<Helpers>;", "using L = System.Collections.Generic.List<global::ReadmeSamples.Sample001.Helpers>;"),
+            ("using static My.@event.T;", "using static global::ReadmeSamples.Sample001.My.@event.T;"),
+            ("using E = My.@event;", "using E = global::ReadmeSamples.Sample001.My.@event;"),
+            ("using S = Shared;", "using S = global::ReadmeSamples.Shared;"),
+            ("using static X.Helpers;", "using static X.Helpers;"),
+        ):
+            with self.subTest(using=using):
+                text, = _render((using, "static class Helpers { }", "namespace My.@event { class T { } }"), prelude=("namespace ReadmeSamples;", "class Shared { }"))
+                self.assertEqual(_usings(text), [expected])
+
+    def test_a_using_of_a_namespace_of_the_sample_names_the_one_of_a_package_too(self):
+        samples = [rs.Sample("README.md", 10, lines) for lines in (
+            ["using My.@event; using X;", "namespace My.@event", "{", "class T { }", "}"], ["using My;", "", "namespace My.App;", "class T { }"], ["using My;"])]
+        assembly = rs.Assembly(samples)
+        self.assertEqual([_usings(rs.render(sample, number, assembly)) for number, sample in enumerate(samples, 1)], [
+            ["using My.@event; using global::ReadmeSamples.Sample001.My.@event;", "using X;"],
+            ["using My; using global::ReadmeSamples.Sample002.My;"], ["using My;"]])
+        # The compiler accepts the first one of each pair when no package has the namespace.
+        self.assertEqual(assembly.namespaces_file().split("\n")[1:], ["namespace My { }", "namespace My.@event { }", ""])
+
+    def test_a_global_using_of_something_of_the_sample_is_for_that_sample(self):
+        # Every sample with the line has its own type for it. C# wants the global ones first.
+        lines = ("#define X", "global using static Helpers;", "global using H = Helpers;", "global using Y;", "using Z;", "static class Helpers { }")
+        self.assertEqual([_usings(text) for text in _render(lines, lines)], [
+            ["global using Y;", "using Z;", f"using static global::ReadmeSamples.Sample{number}.Helpers;", f"using H = global::ReadmeSamples.Sample{number}.Helpers;"]
+            for number in ("001", "002")])
+
+    def test_a_type_inside_the_class_of_the_members_has_no_full_name_in_a_using(self):
+        text, = _render(("using H = Helpers;", "private int a; class Helpers { }"), prelude=("namespace ReadmeSamples { class Helpers { } }",))
+        self.assertEqual(_usings(text), ["using H = global::ReadmeSamples.Helpers;"])
+
+    def test_a_sample_with_only_directives(self):
+        for lines in (("#nullable enable",), ("using A;", "#pragma warning disable X")):
+            with self.subTest(lines=lines):
+                text, = _render(lines)
+                self.assertEqual([line for line in text.split("\n") if line in lines], list(lines))
+
+    def test_usings_for_the_names_that_stay_in_an_assembly_attribute(self):
+        attribute, types = '[assembly: Category($"{Category.Slow}")]', "using global::ReadmeSamples.Sample001;"
+        shared = "using global::ReadmeSamples;"
+        for lines, prelude, expected in (
+            ((attribute, "class Category { }"), (), [types]), ((attribute,), ("namespace ReadmeSamples { class Category { } }",), [shared]),
+            ((attribute, "class T { }"), ("namespace ReadmeSamples { class Category { } }",), [types, shared]), (("class Category { }",), (), []),
+            ((attribute, "namespace My { class Category { } }"), ("class Category { }",), []),
+        ):
+            with self.subTest(lines=lines, prelude=prelude):
+                text, = _render(lines, prelude=prelude)
+                self.assertEqual(_usings(text), expected)
+                self.assertEqual(attribute in text, attribute in lines)
+
+    def test_an_alias_with_another_target_than_a_global_one_is_in_the_namespace(self):
+        start = "namespace ReadmeSamples.Sample00{}\n{{\n#line 10 \"README.md\"\nusing A = {};\n#line default\n"
+        texts = _render(("global using A = X.One;",), ("using A = T;", "class T { }"), ("global using A = T;", "class T { }"), ("using A = global::X.One;",),
+                        ("using A = X.Two;", "namespace My; class V { }", "class W { }"), ("using A = X.Two;", "[assembly: A]"), ("using C = X.C;",),
+                        ("using C = ReadmeSamples.P;",), prelude=("global using C = ReadmeSamples.P;", "namespace ReadmeSamples;", "class P { }"))
+        self.assertIn(start.format(2, "global::ReadmeSamples.Sample002.T"), texts[1])
+        self.assertIn(start.format(3, "global::ReadmeSamples.Sample003.T"), texts[2])
+        self.assertIn('#line 11 "README.md"\nnamespace ReadmeSamples.Sample005.My;\n#line 10 "README.md"\nusing A = X.Two;\n#line default\n'
+                      '#line 11 "README.md"\n              class V { }\nclass W { }\n', texts[4])
+        self.assertIn(start.format(6, "X.Two"), texts[5])
+        self.assertIn(start.format(7, "X.C").replace(" A ", " C "), texts[6])
+        for text in (texts[3], texts[7]):
+            self.assertEqual(_usings(text), [])
+
+    def test_an_assembly_attribute_has_such_an_alias_by_another_name(self):
+        for (using, attribute), (using_then, attribute_then) in (
+            (("using A = X.Two;", "[assembly: A]"), ("using __ReadmeSampleA = X.Two;", "[assembly: __ReadmeSampleA]")),
+            (("global using A = T;", "[assembly: B(A = 1, C = A.D)] class T { }"),
+             ("using __ReadmeSampleA = global::ReadmeSamples.Sample001.T;", "[assembly: B(A = 1, C = __ReadmeSampleA.D)]")),
+            (("using unsafe @A = int*;", '[assembly: B($"{nameof(@A.B)} A", nameof(A))]'), ("using unsafe @__ReadmeSampleA = int*;", '[assembly: B($"{nameof(@__ReadmeSampleA.B)} A", nameof(A))]')),
+            (("using AAttribute = X.Two;", "[assembly: A, B(typeof(A))]"), ("using __ReadmeSampleAAttribute = X.Two;", "[assembly: __ReadmeSampleA, B(typeof(A))]")),
+        ):
+            for others in (("global using A = X.One; global using AAttribute = X.One;",), ()), ((), ("global using A = X.One; global using AAttribute = X.One;",)):
+                with self.subTest(using=using, others=others):
+                    text = _render((using, attribute), others[0] or ("Run();",), prelude=others[1])[0]
+                    top, inside = text.split("\nnamespace ")
+                    self.assertEqual([line for line in _usings(top) if not line.startswith("using global::")], [using_then])
+                    self.assertEqual(_usings(inside), [using.removeprefix("global ").replace(" T;", " global::ReadmeSamples.Sample001.T;")])
+                    self.assertIn(f"\n{attribute_then}\n", top)
+
+    def test_an_assembly_attribute_with_the_same_alias_as_a_global_one_keeps_it(self):
+        text = _render(("global using A = X.One;",), ("using A = X.One;", "[assembly: A]"))[1]
+        self.assertIn("\n[assembly: A]\n", text)
+        self.assertEqual(_usings(text), [])
+
+    def test_the_other_name_of_an_alias_comes_after_the_global_usings(self):
+        text = _render(("global using A = X.One;",), ("global using A = X.Two;", "global using Y;", "[assembly: A]"))[1]
+        self.assertEqual(_usings(text), ["global using Y;", "using __ReadmeSampleA = X.Two;", "using A = X.Two;"])
+
+    def test_an_alias_of_an_earlier_attribute_is_the_same_one_by_another_name(self):
+        # The first and the last one are X.Two, the second is X.One.
+        texts = _render(("using A = X.Two;", "[assembly: A]"), ("global using A = X.One;", "[assembly: A]"), ("using A = X.Two;", "[assembly: A]"))
+        self.assertEqual([[line for line in text.split("\n") if "assembly:" in line] for text in texts], [["[assembly: __ReadmeSampleA]"], ["[assembly: A]"], []])
+
+    def test_an_alias_that_no_other_sample_has_as_a_global_one_stays_at_the_top(self):
+        for samples in (
+            (("global using A = T;", "class T { }"), ("using A = X.T;",)),
+            (("using A = X.One;",), ("using A = X.Two;",)),
+            # The compiler reports this, as it would in the project of a consumer.
+            (("Run();",), ("global using A = X.One;", "using A = X.Two;")),
+            (("Run();",), ("using D = X.Other;",)),
+        ):
+            with self.subTest(samples=samples):
+                text = _render(*samples, prelude=("using D = X.D;", "namespace ReadmeSamples;", "class P { }"))[1]
+                top = [line for line in _usings(text[:text.index("\nnamespace ")]) if line != "using global::ReadmeSamples;"]
+                self.assertEqual(top, [line for line in samples[1] if "using" in line])
+        # The target counts with its full name.
+        shared = _render(("global using A = P;",), ("using A = ReadmeSamples.P;",), prelude=("namespace ReadmeSamples;", "class P { }"))
+        self.assertEqual([_usings(text) for text in shared], [["global using A = global::ReadmeSamples.P;"], []])
+
+    def test_a_global_alias_is_in_one_sample_only(self):
+        alias = "using A = X.One;"
+        texts = _render((alias, "global using Y;"), (f"global {alias}", "global using Y;"), ("global  using  A =X.One; // again", "using Z;"), ("global using A = X.Two;",),
+                        (f"global {alias} global using B = X.B;",), prelude=("global using C = X.C;",))
+        self.assertEqual([_usings(text) for text in texts], [["global using Y;"], [f"global {alias}", "global using Y;"], ["using Z;"], ["using A = X.Two;"],
+                                                             ["global using B = X.B;"]])
+        self.assertEqual(_usings(_render(("using C = X.C;", "using Z;"), prelude=("global using C = X.C;",))[0]), ["using Z;"])
+        self.assertEqual(_usings(_render((alias,), (alias,))[1]), [alias])
 
     def test_what_follows_an_assembly_attribute_on_its_line_goes_to_the_sample(self):
         for lines, parts in (
@@ -404,20 +603,20 @@ class RenderTests(unittest.TestCase):
                 self.assertEqual(_kinds(*lines)[1], parts)
 
     def test_a_namespace_on_the_line_of_an_assembly_attribute_is_one_of_the_sample(self):
-        self.assertEqual(rs.render(_sample("[assembly: A(My.T.V)] namespace My;", "class T { }"), 1).split("\n")[3:-1], [
-            "using global::ReadmeSamples.Sample001;", "using My = global::ReadmeSamples.Sample001.My;", '#line 10 "README.md"', "[assembly: A(My.T.V)]",
-            "#line default", '#line 10 "README.md"', " " * 22 + "namespace ReadmeSamples.Sample001.My;", "class T { }", "#line default"])
+        self.assertEqual(rs.render(_sample("[assembly: A(My.T.V)] namespace My;", "class T { }"), 1).split("\n")[1:-1], [
+            '#line 10 "README.md"', "[assembly: A(global::ReadmeSamples.Sample001.My.T.V)]", "#line default",
+            '#line 10 "README.md"', " " * 22 + "namespace ReadmeSamples.Sample001.My;", "class T { }", "#line default"])
 
     def test_a_sample_has_the_lines_that_compile_with_its_symbols(self):
         sample = _sample("#define Y", "#if X && Y // c", "using X;", "[assembly: A]", "class T { }", "#else", "#undef Z", "int a = 1;", "#endif")
-        self.assertEqual(rs.render(sample, 1).split("\n")[3:-1], [
+        self.assertEqual(rs.render(sample, 1).split("\n")[1:-1], [
             '#line 10 "README.md"', "#if X", "#error The check of the README samples takes X as not defined, unlike this project", "#endif", "#line default",
-            '#line 10 "README.md"', "#define Y", "", "", "", "", "", "#undef Z", "#line default", "namespace ReadmeSamples.Sample001", "{",
-            "public partial class Sample : global::ReadmeSamples.Prelude", "{", "public async global::System.Threading.Tasks.Task RunAsync()", "{",
+            '#line 10 "README.md"', "#define Y", '#line 16 "README.md"', "#undef Z", "#line default", "namespace ReadmeSamples.Sample001", "{",
+            "public partial class __ReadmeSample : global::ReadmeSamples.Prelude", "{", "public async global::System.Threading.Tasks.Task __ReadmeSampleAsync()", "{",
             '#line 17 "README.md"', "int a = 1;", "", "#line default", "}", "}", "}"])
-        self.assertEqual(rs.render(sample.with_symbols({"X"}), 1).split("\n")[3:-1], [
+        self.assertEqual(rs.render(sample.with_symbols({"X"}), 1).split("\n")[1:-1], [
             '#line 10 "README.md"', "#if !X", "#error The check of the README samples takes X as defined, unlike this project", "#endif", "#line default",
-            '#line 10 "README.md"', "#define Y", "", "using X;", "#line default", "using global::ReadmeSamples.Sample001;",
+            '#line 10 "README.md"', "#define Y", '#line 12 "README.md"', "using X;", "#line default", "using global::ReadmeSamples.Sample001;",
             '#line 13 "README.md"', "[assembly: A]", "#line default", "namespace ReadmeSamples.Sample001", "{",
             '#line 14 "README.md"', "class T { }", "#line default", "}"])
 
@@ -443,13 +642,11 @@ class RenderTests(unittest.TestCase):
 
     def test_an_assembly_attribute_counts_only_where_it_compiles(self):
         samples = (("#define X", "#if !X", '[assembly: A("x")]', "#endif"), ("#if !X", '[assembly: A("x")]', "#endif"), ('[assembly: A("x")]',))
-        seen = set()
-        self.assertEqual(['[assembly: A("x")]' in rs.render(_sample(*lines), 1, seen) for lines in samples], [False, True, False])
+        self.assertEqual(['[assembly: A("x")]' in text for text in _render(*samples)], [False, True, False])
 
     def test_file_scoped_namespace_is_a_file_of_its_own_with_a_prefix(self):
         text = rs.render(_sample("using X;", "namespace My; // tests", "public class T { }"), 1)
-        self.assertIn('#line 11 "README.md"\nnamespace ReadmeSamples.Sample001.My; // tests\npublic class T { }\n'
-                      '#line default', text)
+        self.assertIn('#line 11 "README.md"\nnamespace ReadmeSamples.Sample001.My; // tests\npublic class T { }\n#line default', text)
         self.assertIn("namespace ReadmeSamples.Sample002.My;", rs.render(_sample("namespace My;", "class T { }"), 2))
 
 
@@ -487,6 +684,17 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(rs.package_references(smoke, "Demo", "1.2.3"),
                          [(None, "TUnit", "1.83.0"), (None, "Demo", "1.2.3"), (None, "Demo.TUnit", "1.2.3"),
                           (None, "DemoOther", "2.0.0")])
+
+    def test_a_package_reference_can_have_its_version_in_an_element(self):
+        smoke = ET.fromstring('<Project><ItemGroup><PackageReference Include="TUnit"><Version>1.83.0</Version></PackageReference>'
+                              '<PackageReference Include="Other" /></ItemGroup></Project>')
+        self.assertEqual(rs.package_references(smoke, "Demo", "1.2.3"), [(None, "TUnit", "1.83.0"), (None, "Other", "")])
+
+    def test_a_package_reference_that_changes_another_one_is_an_error(self):
+        for action in ("Update", "Remove"):
+            smoke = ET.fromstring(f'<Project><ItemGroup><PackageReference {action}="TUnit" Version="1.83.0" /></ItemGroup></Project>')
+            with self.subTest(action=action), self.assertRaisesRegex(ValueError, "^it updates or removes a package reference"):
+                rs.package_references(smoke, "Demo", "1.2.3")
 
     def test_framework_conditions_kept_and_other_conditions_dropped(self):
         net10 = "'$(TargetFramework)' == 'net10.0'"
@@ -561,10 +769,10 @@ class ProjectTests(unittest.TestCase):
         text = rs.project(smoke, "Demo", "1.2.3", "net10.0 net11.0", "TUnit")
         self.assertTrue(text.startswith('<Project Sdk="Microsoft.NET.Sdk">\n'))
         self.assertIn("<Nullable>enable</Nullable>", text)
-        self.assertIn("<WarningsAsErrors>$(WarningsAsErrors);nullable</WarningsAsErrors>", text)
+        self.assertIn("<WarningsAsErrors>$(WarningsAsErrors);nullable;CS0612;CS0618</WarningsAsErrors>", text)
         self.assertIn("<TargetFrameworks>net10.0;net11.0</TargetFrameworks>", text)
         self.assertIn('<PackageReference Include="TUnit" Version="1.83.0" />', text)
-        self.assertIn('    <Compile Include="*.g.cs" />\n    <Compile Include="./$(TargetFramework)/*.g.cs" />\n', text)
+        self.assertIn('    <Compile Include="*.cs" />\n    <Compile Include="./$(TargetFramework)/*.cs" />\n', text)
         for name in ("ReadmeSamples.Prelude.cs", "ReadmeSamples.Prelude.TUnit.cs"):
             self.assertIn(f"""<Compile Include="../../{name}" Condition="Exists('../../{name}')" />\n""", text)
 
@@ -609,15 +817,38 @@ class ProjectTests(unittest.TestCase):
 
     def test_write_creates_the_project(self):
         self.repository()
-        self.write("tests/.readme-samples/Stale.g.cs", "old")
+        self.write("tests/.readme-samples/Stale.cs", "old")
         self.assertEqual(rs.write(self.root, "Demo", "1.2.3", {"TUnit": "net10.0"}), ({"TUnit": 2}, 1))
         output = os.path.join(self.root, "tests", ".readme-samples")
-        self.assertEqual(sorted(os.listdir(output)), ["NuGet.config", "TUnit"])
-        self.assertEqual(sorted(os.listdir(os.path.join(output, "TUnit"))), ["Prelude.g.cs", "ReadmeSamples.csproj", "net10.0"])
-        self.assertEqual(sorted(os.listdir(os.path.join(output, "TUnit", "net10.0"))), ["Sample001.g.cs", "Sample002.g.cs"])
-        with open(os.path.join(output, "TUnit", "net10.0", "Sample001.g.cs"), encoding="utf-8") as handle:
+        self.assertEqual(sorted(os.listdir(output)), [".editorconfig", "NuGet.config", "TUnit"])
+        self.assertEqual(sorted(os.listdir(os.path.join(output, "TUnit"))), ["Prelude.cs", "ReadmeSamples.csproj", "net10.0"])
+        self.assertEqual(sorted(os.listdir(os.path.join(output, "TUnit", "net10.0"))), ["Namespaces.cs", "Sample001.cs", "Sample002.cs"])
+        with open(os.path.join(output, "TUnit", "net10.0", "Sample001.cs"), encoding="utf-8") as handle:
             source = os.path.abspath(os.path.join(self.root, "README.md")).replace(os.sep, "/")
             self.assertIn(f'#line 2 "{source}"', handle.read())
+        with open(os.path.join(output, ".editorconfig"), encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "root = true\n")
+
+    def test_the_settings_of_the_repository_do_not_count(self):
+        # A reader has the default settings of the analyzers, and sees what the repository turns off for itself.
+        text = rs.project(ET.fromstring("<Project />"), "XAssertions", "1.0.0", "net10.0", "TUnit")
+        for setting in ("<AnalysisLevel>latest<", "<NoWarn>1701;1702<", "<DiscoverGlobalAnalyzerConfigFiles>false<", "<EnforceCodeStyleInBuild>false<",
+                        "<TreatWarningsAsErrors>false<"):
+            self.assertIn(setting, text)
+
+    def test_the_types_and_aliases_of_the_preludes(self):
+        self.repository()
+        self.write("README.md", "```csharp\nusing A = X.One;\nusing S = Shared;\nusing N = New;\nusing O = OnlyNUnit;\nusing Shared.App;\n```\n")
+        self.write("tests/ReadmeSamples.Prelude.cs", "\ufeffglobal using A = X.One;\nnamespace ReadmeSamples;\nclass Shared { }\n#if NET11_0\nclass New { }\n#endif\n")
+        self.write("tests/ReadmeSamples.Prelude.TUnit.cs", "namespace ReadmeSamples.Shared.App { }\n")
+        self.write("tests/ReadmeSamples.Prelude.NUnit.cs", "namespace ReadmeSamples { class OnlyNUnit { } }\n")
+        rs.write(self.root, "Demo", "1.2.3", {"TUnit": "net10.0 net11.0"})
+        for target_framework, new in (("net10.0", "New"), ("net11.0", "global::ReadmeSamples.New")):
+            folder = os.path.join(self.root, rs.OUTPUT, "TUnit", target_framework)
+            with open(os.path.join(folder, "Sample001.cs"), encoding="utf-8") as sample, open(os.path.join(folder, "Namespaces.cs"), encoding="utf-8") as namespaces:
+                self.assertEqual(_usings(sample.read()), ["using S = global::ReadmeSamples.Shared;", f"using N = {new};", "using O = OnlyNUnit;",
+                                                          "using Shared.App; using global::ReadmeSamples.Shared.App;"])
+                self.assertIn("\nnamespace Shared.App { }\n", namespaces.read())
 
     def test_every_target_framework_has_its_own_files(self):
         self.repository()
@@ -625,7 +856,7 @@ class ProjectTests(unittest.TestCase):
         rs.write(self.root, "Demo", "1.2.3", {"TUnit": "net10.0 net11.0"})
         found = []
         for name in ("net10.0/Sample001", "net10.0/Sample002", "net11.0/Sample001", "net11.0/Sample002"):
-            with open(os.path.join(self.root, "tests", ".readme-samples", "TUnit", *f"{name}.g.cs".split("/")), encoding="utf-8") as handle:
+            with open(os.path.join(self.root, "tests", ".readme-samples", "TUnit", *f"{name}.cs".split("/")), encoding="utf-8") as handle:
                 lines = handle.read().split("\n")
             found.append([line for line in ("[assembly: A]", "New();", "Old();") if line in lines])
         self.assertEqual(found, [["Old();"], ["[assembly: A]"], ["[assembly: A]", "New();"], []])
