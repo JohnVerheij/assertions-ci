@@ -103,52 +103,60 @@ class TagVersionTests(unittest.TestCase):
 
 
 class ResolveTests(RepoTestCase):
+    BOTH = ["LogAssertions", "LogAssertions.TUnit"]
+
     def test_release_with_core_returns_the_tag_version(self):
         self.projects("0.13.0", "0.13.0")
-        self.assertEqual(gate.resolve("LogAssertions", True, False, "refs/tags/v0.13.0", self.root), "0.13.0")
+        self.assertEqual(gate.resolve(self.BOTH, False, "refs/tags/v0.13.0", self.root), "0.13.0")
+
+    def test_every_package_is_read(self):
+        self.projects("0.13.0", "0.13.0")
+        write_project(self.root, "LogAssertions.NUnit", "<Version>0.12.0</Version>")
+        with self.assertRaisesRegex(ValueError, r"LogAssertions\.NUnit\.csproj declares 0\.12\.0$"):
+            gate.resolve(["LogAssertions", "LogAssertions.NUnit", "LogAssertions.TUnit"], False, "refs/tags/v0.13.0", self.root)
 
     def test_prerelease_tag_is_accepted(self):
         self.projects("1.0.0-beta.1", "1.0.0-beta.1")
-        self.assertEqual(gate.resolve("LogAssertions", True, False, "refs/tags/v1.0.0-beta.1", self.root), "1.0.0-beta.1")
+        self.assertEqual(gate.resolve(self.BOTH, False, "refs/tags/v1.0.0-beta.1", self.root), "1.0.0-beta.1")
 
     def test_tag_that_differs_from_both_projects_fails(self):
         self.projects("0.13.0", "0.13.0")
         with self.assertRaisesRegex(ValueError, "expected 0.13.1"):
-            gate.resolve("LogAssertions", True, False, "refs/tags/v0.13.1", self.root)
+            gate.resolve(self.BOTH, False, "refs/tags/v0.13.1", self.root)
 
     def test_core_that_differs_from_the_tag_fails(self):
         self.projects("0.12.0", "0.13.0")
         with self.assertRaisesRegex(ValueError, r"LogAssertions\.csproj declares 0\.12\.0"):
-            gate.resolve("LogAssertions", True, False, "refs/tags/v0.13.0", self.root)
+            gate.resolve(self.BOTH, False, "refs/tags/v0.13.0", self.root)
 
     def test_without_core_only_the_adapter_is_read(self):
         self.projects(None, "0.6.2")
-        self.assertEqual(gate.resolve("LogAssertions", False, False, "refs/tags/v0.6.2", self.root), "0.6.2")
+        self.assertEqual(gate.resolve(["LogAssertions.TUnit"], False, "refs/tags/v0.6.2", self.root), "0.6.2")
 
     def test_missing_core_project_fails_when_has_core(self):
         self.projects(None, "0.6.2")
         with self.assertRaises(OSError):
-            gate.resolve("LogAssertions", True, False, "refs/tags/v0.6.2", self.root)
+            gate.resolve(self.BOTH, False, "refs/tags/v0.6.2", self.root)
 
     def test_dry_run_uses_the_declared_version_and_ignores_the_ref(self):
         self.projects("0.13.0", "0.13.0")
-        self.assertEqual(gate.resolve("LogAssertions", True, True, "refs/heads/main", self.root), "0.13.0")
+        self.assertEqual(gate.resolve(self.BOTH, True, "refs/heads/main", self.root), "0.13.0")
 
     def test_dry_run_still_requires_core_and_adapter_to_agree(self):
         self.projects("0.12.0", "0.13.0")
         with self.assertRaisesRegex(ValueError, "mismatch"):
-            gate.resolve("LogAssertions", True, True, "refs/heads/main", self.root)
+            gate.resolve(self.BOTH, True, "refs/heads/main", self.root)
 
     def test_version_that_is_not_semantic_fails(self):
         self.projects("1.0", "1.0")
         with self.assertRaisesRegex(ValueError, "semantic"):
-            gate.resolve("LogAssertions", True, False, "refs/tags/v1.0", self.root)
+            gate.resolve(self.BOTH, False, "refs/tags/v1.0", self.root)
 
 
 class MainTests(RepoTestCase):
     def run_main(self, **env: str) -> tuple[int, str, str]:
         output = os.path.join(self.root, "github_output")
-        values = {"PACKAGE": "LogAssertions", "GITHUB_OUTPUT": output, **env}
+        values = {"PACKAGES": "LogAssertions LogAssertions.TUnit", "GITHUB_OUTPUT": output, **env}
         stdout = io.StringIO()
         cwd = os.getcwd()
         os.chdir(self.root)
@@ -191,8 +199,12 @@ class MainTests(RepoTestCase):
     def test_missing_package_returns_1(self):
         with mock.patch.dict(os.environ, {}, clear=True), redirect_stdout(io.StringIO()) as stdout:
             self.assertEqual(gate.main(), 1)
-        self.assertIn("PACKAGE", stdout.getvalue())
+        self.assertIn("PACKAGES", stdout.getvalue())
 
+    def test_no_name_of_a_package_returns_1(self):
+        code, stdout, _ = self.run_main(PACKAGES=" ", GITHUB_REF="refs/tags/v0.13.0")
+        self.assertEqual(code, 1)
+        self.assertEqual("::error::PACKAGES names no package\n", stdout)
 
     def test_without_github_output_nothing_is_written_and_the_gate_passes(self):
         self.projects("0.13.0", "0.13.0")
@@ -204,7 +216,7 @@ class MainTests(RepoTestCase):
     def test_runs_as_a_program(self):
         self.projects("0.13.0", "0.13.0")
         output = os.path.join(self.root, "github_output")
-        env = {"PACKAGE": "LogAssertions", "GITHUB_REF": "refs/tags/v0.13.0", "GITHUB_OUTPUT": output}
+        env = {"PACKAGES": "LogAssertions LogAssertions.TUnit", "GITHUB_REF": "refs/tags/v0.13.0", "GITHUB_OUTPUT": output}
         cwd = os.getcwd()
         os.chdir(self.root)
         with mock.patch.object(sys, "argv", ["release_version.py"]), mock.patch.dict(os.environ, env, clear=True), \

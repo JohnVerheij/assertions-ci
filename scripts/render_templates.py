@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import family_sync
 
 DEMO_PACKAGE = "DemoAssertions"
+DEMO_PACKAGES = [DEMO_PACKAGE, DEMO_PACKAGE + ".TUnit"]
 # A released assertions-ci commit and its tag. Any release works: the linters check the reference's form, and
 # zizmor that the commit belongs to the tag.
 DEMO_PIN = "f7b3fdc470bba7b00e7333aeccae17e0377e6e15 # v1.3.0"
@@ -30,7 +31,7 @@ def render_workflows(folder: str) -> list[str]:
     """Writes every rendered workflow template into the folder; returns the written paths."""
     written = []
     for rel in workflow_templates():
-        text = family_sync.render(family_sync.read_template(rel), DEMO_PACKAGE, True, DEMO_PIN)
+        text = family_sync.render(family_sync.read_template(rel), DEMO_PACKAGE, DEMO_PACKAGES, DEMO_PIN)
         path = os.path.join(folder, PREFIX + os.path.basename(rel))
         with open(path, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(text)

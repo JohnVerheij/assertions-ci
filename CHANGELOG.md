@@ -7,6 +7,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Packages for more test frameworks.** `package-ci.yml` and `package-publish` have an input `adapters`, the test
+  frameworks with a package of their own. The default is `TUnit`; with `adapters: MSTest NUnit` the repository ships
+  `<Package>.MSTest` and `<Package>.NUnit`, each with its own test project and smoke test. The input `test-frameworks` of
+  `package-ci.yml` is for a core package that works in a test framework as it is: it adds a test project and a smoke test
+  for that framework, without a package (see [More test frameworks](README.md#more-test-frameworks)).
+- **A smoke test can opt out of the Native AOT gate** with `<SmokeNativeAot>false</SmokeNativeAot>`, for a test framework
+  that cannot run natively. The run shows it as a notice, and at least one smoke test must run natively.
+- **README samples per test framework.** A sample compiles against every smoke test project, and one that starts with
+  ` ```csharp NUnit ` against that of NUnit only. `tests/ReadmeSamples.Prelude.<name>.cs` declares what the samples use in
+  one test framework. More than one sample can have the same assembly attribute, and a file-scoped namespace can follow it.
+- **The lint compares `ci.yml` with the projects**: `package`, `has-core`, `adapters` and `test-frameworks` must name what
+  `src/` and `tests/` have, as a project that they leave out would ship and run nowhere. The same for the first three in the
+  call of `package-publish` in `release.yml`, so that a wrong one does not first show in a release. As for `package-ci.yml`, the
+  lint reports a call of `package-publish` that it cannot read, and an expression in one of those inputs.
+- **The lint knows MSTest, NUnit and xUnit.net v3**: the first package tag, and the minimum in the READMEs, as in
+  `NUnit 5.1.0 or later` or `<Project Sdk="MSTest.Sdk/4.5.3">`, against the central version. The Renovate preset updates
+  those lines in the pull request that updates the framework, and groups the packages of MSTest, those of xUnit.net v3, and
+  NUnit with NUnitLite. A test framework with a package must have a central version in `Directory.Packages.props`.
+- **The lint reports a repository without a package**, for which it could compare nothing.
+- **The family templates fit a repository without a TUnit adapter.** The `NuGet.config` of the smoke test is written for
+  each smoke test project, and the documentation site covers every package.
+
+### Changed
+
+- The core suite and the adapter suite run in one step, `Test suites`, with a group in the log for each project and
+  framework. The jobs of `package-ci.yml` have the same names, so no ruleset of a package repository changes.
+- The .NET versions can be on any of the requirements lines of a README. Each such line had to name them, which a README with
+  a line per test framework cannot do well.
+- The dependency minimum gate checks no dependency on another package of the same build. It only left out the core package.
+- The README sample project is in a folder per test framework, with a folder per target framework for the samples:
+  `tests/.readme-samples/TUnit/net10.0/`. It takes the SDK that the smoke test project names in the `Sdk` attribute or in an
+  `<Sdk>` element; an import of an SDK there is an error.
+- A README sample can have an `#if` anywhere, and each target framework gets the lines that compile there. Only a few places
+  worked before. A `/* comment */` can stand anywhere too, also over more than one line.
+- `package-docs.yml` builds the one solution file of the repository, whatever its name.
+
+### Fixed
+
+- With `readme-samples: report`, an error of an analyzer whose code has small letters, such as `xUnit1000`, was missing from
+  the annotations and the job summary.
+- An attribute in a README sample can stand on the same line as its type or member. Such a type was not at the top level, and
+  the lines after such a member counted as part of it.
+
 ## [2.0.0] - 2026-12-26: every system by its own input, and a stricter release
 
 Major release. The input `test-macos` is gone, and two jobs that rulesets require have a new name. So Renovate's update of

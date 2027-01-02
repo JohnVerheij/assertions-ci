@@ -5,8 +5,7 @@
         {
           "src": "..",
           "files": [
-{{core}}            "src/{{Package}}/{{Package}}.csproj",
-            "src/{{Package}}.TUnit/{{Package}}.TUnit.csproj"
+{{packages}}            "src/{{package}}/{{package}}.csproj"{{comma}}
           ]
         }
       ],
@@ -33,8 +32,8 @@
     "output": "_site",
     "template": ["default", "modern"],
     "globalMetadata": {
-      "_appName": "{{Package}}.TUnit",
-      "_appTitle": "{{Package}}.TUnit",
+      "_appName": "{{repository}}",
+      "_appTitle": "{{repository}}",
       "_appFooter": "MIT. Copyright (c) 2026 John Verheij.",
       "_enableSearch": true,
       "_enableNewTab": true,

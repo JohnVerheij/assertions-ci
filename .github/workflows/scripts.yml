@@ -38,10 +38,10 @@ jobs:
           "$PYTHON" -m coverage run --branch --source=scripts --omit='scripts/test_*.py' -m unittest discover -s scripts -v
           "$PYTHON" -m coverage report --show-missing --fail-under=90
 
-  shell-script:
-    # target_frameworks.sh runs in the package CI on Linux, Windows and macOS, so its tests run with bash on each: GNU
+  shell-scripts:
+    # The shell scripts run in the package CI on Linux, Windows and macOS, so their tests run with bash on each: GNU
     # bash and tools on Linux, Git Bash on Windows, bash 3.2 with the BSD tools on macOS.
-    name: Test target_frameworks.sh (${{ matrix.system }})
+    name: Test shell scripts (${{ matrix.system }})
     strategy:
       fail-fast: false
       matrix:
@@ -63,9 +63,9 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Run its tests
+      - name: Run their tests
         # python3 on Linux and macOS; on Windows python3 can be the Microsoft Store stub, so python there.
         run: |
           PYTHON=python3
           if [ "$RUNNER_OS" = Windows ]; then PYTHON=python; fi
-          "$PYTHON" -m unittest -v scripts/test_target_frameworks.py
+          "$PYTHON" -m unittest -v scripts/test_shell_scripts.py

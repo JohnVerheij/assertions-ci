@@ -539,7 +539,7 @@ class MainTests(unittest.TestCase):
 
     def test_a_raise_that_a_preview_already_had_is_enforced_on_the_release(self):
         self.publish_preview()
-        code, out = self.run_main({"PACKAGE": "LogAssertions", "RELEASE": "true"})
+        code, out = self.run_main({"RELEASE": "true"})
         self.assertEqual(code, 1)
         self.assertIn("Dependency minimums raised since 0.8.0 that the CHANGELOG section of 0.9.0", out)
 
@@ -550,7 +550,7 @@ class MainTests(unittest.TestCase):
         write_nupkg(self.artifacts, "LogAssertions.0.9.0-preview.2.nupkg", nuspec("LogAssertions", "0.9.0-preview.2", {"net10.0": {"A": "1.0.0"}}))
         write_nupkg(self.artifacts, "LogAssertions.TUnit.0.9.0-preview.2.nupkg", adapter("0.9.0-preview.2", "1.90.2"))
         self.write_changelog("## [0.9.0-preview.2] - 2026-12-07\n\n- Other.\n")
-        code, _ = self.run_main({"PACKAGE": "LogAssertions", "RELEASE": "true"})
+        code, _ = self.run_main({"RELEASE": "true"})
         self.assertEqual(code, 0)
 
     def write_changelog(self, text: str) -> None:
@@ -569,19 +569,28 @@ class MainTests(unittest.TestCase):
         self.assertIn("usage:", out)
 
     def test_rejects_a_bad_release_flag(self):
-        code, out = self.run_main({"PACKAGE": "LogAssertions", "RELEASE": "yes"})
+        code, out = self.run_main({"RELEASE": "yes"})
         self.assertEqual(code, 1)
         self.assertIn("RELEASE must be 'true' or 'false'", out)
 
-    def test_requires_package_and_packages(self):
-        for env, argv in (({}, None), ({"PACKAGE": "LogAssertions"}, ["x", self.folder, self.changelog])):
-            with self.subTest(env=env):
-                code, out = self.run_main(env, argv=argv)
-                self.assertEqual(code, 1)
-                self.assertIn("must hold the packed .nupkg files", out)
+    def test_requires_packages(self):
+        code, out = self.run_main({}, argv=["x", self.folder, self.changelog])
+        self.assertEqual(code, 1)
+        self.assertIn("must hold the packed .nupkg files", out)
+
+    def test_a_dependency_between_packages_of_one_build_is_no_raise(self):
+        """An adapter can depend on another adapter: xUnit.net has two packages."""
+        for name, dependency in (("LogAssertions.Xunit", "LogAssertions"), ("LogAssertions.Xunit.Aot", "logassertions.xunit")):
+            write_nupkg(self.artifacts, f"{name}.0.9.0.nupkg", nuspec(name, "0.9.0", {"net10.0": {dependency: "0.9.0"}}))
+            self.nuget.versions[name.lower()] = ["0.8.0"]
+            self.nuget.nuspecs[name.lower(), "0.8.0"] = nuspec(name, "0.8.0", {"net10.0": {dependency: "0.8.0"}})
+        self.write_changelog(f"## [0.9.0] - 2026-12-07\n\n### Changed\n\n{TUNIT_LINE}\n")
+        code, out = self.run_main({"RELEASE": "true"})
+        self.assertEqual(code, 0, out)
+        self.assertIn("LogAssertions.Xunit.Aot 0.9.0: no dependency minimum raised since 0.8.0", out)
 
     def test_release_pull_request_fails_without_the_line(self):
-        code, out = self.run_main({"PACKAGE": "LogAssertions"})
+        code, out = self.run_main({})
         self.assertEqual(code, 1)
         self.assertIn("LogAssertions 0.9.0: no dependency minimum raised since 0.8.0", out)
         self.assertIn(f"Add:%0A{TUNIT_LINE}", out)
@@ -589,13 +598,13 @@ class MainTests(unittest.TestCase):
 
     def test_release_build_passes_with_the_line_and_reads_the_given_flat_container(self):
         self.write_changelog(f"## [0.9.0] - 2026-12-07\n\n### Changed\n\n{TUNIT_LINE}\n")
-        code, _ = self.run_main({"PACKAGE": "LogAssertions", "RELEASE": "true", "FLAT_CONTAINER": "https://mirror.test/flat"})
+        code, _ = self.run_main({"RELEASE": "true", "FLAT_CONTAINER": "https://mirror.test/flat"})
         self.assertEqual(code, 0)
         self.assertTrue(self.nuget.urls)
         self.assertTrue(all(url.startswith("https://mirror.test/flat/") for url in self.nuget.urls), self.nuget.urls)
 
     def test_nuget_org_is_the_default_flat_container(self):
-        for env in ({"PACKAGE": "LogAssertions"}, {"PACKAGE": "LogAssertions", "FLAT_CONTAINER": "  "}):
+        for env in ({}, {"FLAT_CONTAINER": "  "}):
             with self.subTest(env=env):
                 self.nuget.urls.clear()
                 self.run_main(env)
@@ -604,18 +613,18 @@ class MainTests(unittest.TestCase):
 
     def test_an_unreadable_changelog_or_package_is_an_error(self):
         missing = os.path.join(self.folder, "missing.md")
-        code, out = self.run_main({"PACKAGE": "LogAssertions"}, argv=["x", self.artifacts, missing])
+        code, out = self.run_main({}, argv=["x", self.artifacts, missing])
         self.assertEqual(code, 1)
         self.assertIn("::error::Could not read the CHANGELOG or a packed package", out)
         with open(self.changelog, "wb") as handle:
             handle.write(b"## [0.9.0] \xff\n")
-        code, out = self.run_main({"PACKAGE": "LogAssertions"})
+        code, out = self.run_main({})
         self.assertEqual(code, 1)
         self.assertIn("::error::Could not read the CHANGELOG or a packed package", out)
         self.write_changelog("## [0.9.0] - 2026-12-07\n\n- Other.\n")
         with open(os.path.join(self.artifacts, "Broken.0.9.0.nupkg"), "wb") as handle:
             handle.write(b"not a zip")
-        code, out = self.run_main({"PACKAGE": "LogAssertions"})
+        code, out = self.run_main({})
         self.assertEqual(code, 1)
         self.assertIn("::error::Could not read the CHANGELOG or a packed package: File is not a zip file", out)
 
@@ -623,13 +632,13 @@ class MainTests(unittest.TestCase):
         for error in (zlib.error("Error -3 while decompressing data"), lzma.LZMAError("Corrupt input data"), EOFError("compressed file ended"),
                       RuntimeError("encrypted")):
             with self.subTest(error=error), mock.patch.object(gate, "read_packed", side_effect=error):
-                code, out = self.run_main({"PACKAGE": "LogAssertions"})
+                code, out = self.run_main({})
                 self.assertEqual(code, 1)
                 self.assertIn(f"::error::Could not read the CHANGELOG or a packed package: {error}", out)
 
     def test_the_same_version_in_three_and_four_parts_is_one_version(self):
         write_nupkg(self.artifacts, "LogAssertions.TUnit.0.9.0.nupkg", adapter("0.9.0.0", "1.90.2"))
-        code, out = self.run_main({"PACKAGE": "LogAssertions"})
+        code, out = self.run_main({})
         self.assertEqual(code, 1)
         self.assertNotIn("differ in version", out)
         self.assertIn("the CHANGELOG section of 0.9.0 does not name", out)
@@ -639,13 +648,13 @@ class MainTests(unittest.TestCase):
         for heading in ("0.9.0", "0.9.0.0", "0.9", " 0.9.0 "):
             with self.subTest(heading=heading):
                 self.write_changelog(f"## [Unreleased]\n\n## [{heading}] - 2026-12-07\n\n- Other.\n")
-                code, out = self.run_main({"PACKAGE": "LogAssertions"})
+                code, out = self.run_main({})
                 self.assertEqual(code, 1)
                 self.assertIn(f"::error::Dependency minimums raised since 0.8.0 that the CHANGELOG section of {heading} does not name", out)
         for changelog in ("## [Unreleased]\n\n## [0.8.0] - 2026-11-01\n\n- Old.\n", "## [0.9.0\n] - 2026-12-07\n\n- Other.\n"):
             with self.subTest(changelog=changelog):
                 self.write_changelog(changelog)
-                code, out = self.run_main({"PACKAGE": "LogAssertions"})
+                code, out = self.run_main({})
                 self.assertEqual(code, 0)
                 self.assertIn("LogAssertions 0.9.0.0: no dependency minimum raised since 0.8.0", out)
                 self.assertIn("::notice::", out)
@@ -655,21 +664,21 @@ class MainTests(unittest.TestCase):
                                          ("0.9.0", "1.0.0-$(Suffix)", "1.0.0-$(Suffix)"), ("0.9.0", "1.0.0.0.0", "1.0.0.0.0")):
             with self.subTest(version=version, dependency=dependency):
                 write_nupkg(self.artifacts, "LogAssertions.0.9.0.nupkg", nuspec("LogAssertions", version, {"net10.0": {"A": dependency, "B": "(, 2.0]"}}))
-                code, out = self.run_main({"PACKAGE": "LogAssertions"})
+                code, out = self.run_main({})
                 self.assertEqual(code, 1)
                 self.assertIn(f"::error::Could not read the CHANGELOG or a packed package: {os.path.join(self.artifacts, 'LogAssertions.0.9.0.nupkg')}: "
                               f"'{bad}' is not a version", out)
 
     def test_packages_that_differ_in_version_are_an_error(self):
         write_nupkg(self.artifacts, "LogAssertions.TUnit.0.9.0.nupkg", adapter("0.9.1", "1.90.2"))
-        code, out = self.run_main({"PACKAGE": "LogAssertions"})
+        code, out = self.run_main({})
         self.assertEqual(code, 1)
         self.assertIn("::error::The packed packages differ in version (0.9.0, 0.9.1)", out)
 
     def test_build_metadata_does_not_hide_the_section(self):
         write_nupkg(self.artifacts, "LogAssertions.0.9.0.nupkg", nuspec("LogAssertions", "0.9.0+abc", {"net10.0": {"A": "1.0.0"}}))
         write_nupkg(self.artifacts, "LogAssertions.TUnit.0.9.0.nupkg", adapter("0.9.0+abc", "1.90.2"))
-        code, out = self.run_main({"PACKAGE": "LogAssertions"})
+        code, out = self.run_main({})
         self.assertEqual(code, 1)
         self.assertIn("::error::Dependency minimums raised since 0.8.0 that the CHANGELOG section of 0.9.0 does not name", out)
 
@@ -677,12 +686,12 @@ class MainTests(unittest.TestCase):
         def broken(url):
             raise OSError("50%\r\nhalf")
 
-        _, out = self.run_main({"PACKAGE": "LogAssertions"}, fetch=broken)
+        _, out = self.run_main({}, fetch=broken)
         self.assertIn("::warning::Could not compare the dependency minimums: 50%25%0D%0Ahalf\n", out)
 
     def test_first_release_has_nothing_to_compare(self):
         self.nuget.versions = {}
-        code, out = self.run_main({"PACKAGE": "LogAssertions", "RELEASE": "true"})
+        code, out = self.run_main({"RELEASE": "true"})
         self.assertEqual(code, 0)
         self.assertIn("LogAssertions.TUnit 0.9.0: no earlier version on nuget.org, nothing to compare", out)
 
@@ -690,10 +699,10 @@ class MainTests(unittest.TestCase):
         def broken(url):
             raise OSError("no route to host")
 
-        code, out = self.run_main({"PACKAGE": "LogAssertions"}, fetch=broken)
+        code, out = self.run_main({}, fetch=broken)
         self.assertEqual(code, 0)
         self.assertIn("::warning::Could not compare the dependency minimums: no route to host", out)
-        code, out = self.run_main({"PACKAGE": "LogAssertions", "RELEASE": "true"}, fetch=broken)
+        code, out = self.run_main({"RELEASE": "true"}, fetch=broken)
         self.assertEqual(code, 1)
         self.assertIn("::error::Could not compare", out)
 
@@ -701,7 +710,7 @@ class MainTests(unittest.TestCase):
         def truncated(url):
             raise http.client.IncompleteRead(b"{")
 
-        code, out = self.run_main({"PACKAGE": "LogAssertions"}, fetch=truncated)
+        code, out = self.run_main({}, fetch=truncated)
         self.assertEqual(code, 0)
         self.assertIn("::warning::Could not compare the dependency minimums: IncompleteRead", out)
 
@@ -716,7 +725,7 @@ class MainTests(unittest.TestCase):
             with self.subTest(text=text):
                 out = io.StringIO()
                 with redirect_stdout(out):
-                    code = gate.main(["x", self.artifacts, self.changelog], {"PACKAGE": "LogAssertions"}, fetch, fetch_text)
+                    code = gate.main(["x", self.artifacts, self.changelog], {}, fetch, fetch_text)
                 self.assertEqual(code, 0)
                 self.assertIn(f"::warning::Could not compare the dependency minimums: {text}", out.getvalue())
 

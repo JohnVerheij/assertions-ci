@@ -8,6 +8,8 @@ name: Package CI
 #   tests/<Package>.TUnit.SnapshotTests public API snapshot tests
 #   tests/<Package>.TUnit.SmokeTest/    external consumer of the packed adapter, assembly Smoke.Consumer
 #   .config/codecoverage.settings.xml   coverage scope
+# TUnit is the default of the input adapters. A repository with packages for other test frameworks names them there, and has a
+# package, a test project and a smoke test for each; test-frameworks adds the last two for a framework without a package.
 # With release: true it is also the build stage of a release: the same gates run on the exact packages that
 # ship, and the TUnit contract tests run on the minimum TUnit version that the packed adapter declares. The build job never holds a
 # credential; the Codecov upload runs in its own job.
@@ -25,6 +27,16 @@ on:
         required: false
         type: boolean
         default: true
+      adapters:
+        description: The test frameworks with a package of their own (src/<Package>.<name>), with spaces between them, for example MSTest NUnit.
+        required: false
+        type: string
+        default: TUnit
+      test-frameworks:
+        description: Other test frameworks in which the core package is tested (tests/<Package>.<name>.Tests and tests/<Package>.<name>.SmokeTest), with spaces between them. Needs has-core.
+        required: false
+        type: string
+        default: ''
       line-threshold:
         description: Minimum merged line coverage, as a fraction.
         required: false
@@ -100,10 +112,6 @@ jobs:
         env:
           README_SAMPLES: ${{ inputs.readme-samples }}
         run: |
-          if [[ ! "$PACKAGE" =~ ^[A-Z][A-Za-z0-9]*Assertions$ ]]; then
-            echo "::error::Input 'package' must be a package name such as LogAssertions, got '$PACKAGE'"
-            exit 1
-          fi
           if [[ "$README_SAMPLES" != report && "$README_SAMPLES" != enforce ]]; then
             echo "::error::Input 'readme-samples' must be report or enforce, got '$README_SAMPLES'"
             exit 1
@@ -128,13 +136,22 @@ jobs:
             tests/TUnitContract
           persist-credentials: false
 
+      - name: Packages and test projects
+        # The names of what the repository has, from the inputs, which this checks too (see the script).
+        id: layout
+        env:
+          HAS_CORE: ${{ inputs.has-core }}
+          ADAPTERS: ${{ inputs.adapters }}
+          TEST_FRAMEWORKS: ${{ inputs.test-frameworks }}
+        run: bash .assertions-ci/scripts/package_layout.sh
+
       - name: Release version gate
-        # Core and adapter ship in lockstep. On a tag, both csproj files must declare the tag's version; on a
-        # branch (a dry-run), they must agree with each other.
+        # The packages ship in lockstep. On a tag, every csproj file must declare the tag's version; on a branch (a
+        # dry-run), they must agree with each other.
         if: inputs.release
         id: version
         env:
-          HAS_CORE: ${{ inputs.has-core }}
+          PACKAGES: ${{ steps.layout.outputs.packages }}
           DRY_RUN: ${{ github.ref_type != 'tag' }}
         run: python3 .assertions-ci/scripts/release_version.py
 
@@ -157,7 +174,9 @@ jobs:
         # global.json SDK brings only its own runtime; the others are installed in the next step.
         id: frameworks
         env:
-          HAS_CORE: ${{ inputs.has-core }}
+          SUITES: ${{ steps.layout.outputs.suites }}
+          SNAPSHOT: ${{ steps.layout.outputs.snapshot }}
+          SMOKE: ${{ steps.layout.outputs.smoke }}
         run: bash .assertions-ci/scripts/target_frameworks.sh
 
       - name: Setup .NET for the other target frameworks
@@ -190,69 +209,25 @@ jobs:
         # assemblies. Reads the restore output of src/* and the .nuspec of each package.
         run: python3 .assertions-ci/scripts/net_line_gate.py
 
-      - name: Test core suite (with coverage)
-        # The core test project references only the core package, so a TUnit type leaking into the
+      - name: Test suites (with coverage)
+        # The core test project references only the core package, so a type of a test framework leaking into the
         # core's public surface fails to compile here. The = form of --coverage-output-format avoids a
         # documented MTP parsing bug of the space form. Each framework writes its report under its own output folder
         # (bin/Release/<tfm>/TestResults), and the merge step takes them all.
-        if: inputs.has-core
         env:
-          FRAMEWORKS: ${{ steps.frameworks.outputs.core }}
-        run: |
-          FAILED=""
-          for TFM in $FRAMEWORKS; do
-            echo "::group::Core suite on $TFM"
-            dotnet run --project "tests/${PACKAGE}.Tests/${PACKAGE}.Tests.csproj" \
-              --framework "$TFM" --configuration Release --no-build \
-              -- \
-              --coverage \
-              --coverage-settings .config/codecoverage.settings.xml \
-              --coverage-output coverage.cobertura.xml \
-              --coverage-output-format=cobertura || FAILED="$FAILED $TFM"
-            echo "::endgroup::"
-          done
-          if [ -n "$FAILED" ]; then
-            echo "::error::Core suite failed on:$FAILED"
-            exit 1
-          fi
-
-      - name: Test adapter suite (with coverage)
-        env:
-          FRAMEWORKS: ${{ steps.frameworks.outputs.adapter }}
-        run: |
-          FAILED=""
-          for TFM in $FRAMEWORKS; do
-            echo "::group::Adapter suite on $TFM"
-            dotnet run --project "tests/${PACKAGE}.TUnit.Tests/${PACKAGE}.TUnit.Tests.csproj" \
-              --framework "$TFM" --configuration Release --no-build \
-              -- \
-              --coverage \
-              --coverage-settings .config/codecoverage.settings.xml \
-              --coverage-output coverage.cobertura.xml \
-              --coverage-output-format=cobertura || FAILED="$FAILED $TFM"
-            echo "::endgroup::"
-          done
-          if [ -n "$FAILED" ]; then
-            echo "::error::Adapter suite failed on:$FAILED"
-            exit 1
-          fi
+          PROJECTS: ${{ steps.frameworks.outputs.suites }}
+        run: >-
+          bash .assertions-ci/scripts/run_suites.sh --
+          --coverage
+          --coverage-settings .config/codecoverage.settings.xml
+          --coverage-output coverage.cobertura.xml
+          --coverage-output-format=cobertura
 
       - name: Test snapshot suite (no coverage)
         # Pins the public API surface; it measures surface, not behavior, so it adds nothing to coverage.
         env:
-          FRAMEWORKS: ${{ steps.frameworks.outputs.snapshot }}
-        run: |
-          FAILED=""
-          for TFM in $FRAMEWORKS; do
-            echo "::group::Snapshot suite on $TFM"
-            dotnet run --project "tests/${PACKAGE}.TUnit.SnapshotTests/${PACKAGE}.TUnit.SnapshotTests.csproj" \
-              --framework "$TFM" --configuration Release --no-build || FAILED="$FAILED $TFM"
-            echo "::endgroup::"
-          done
-          if [ -n "$FAILED" ]; then
-            echo "::error::Snapshot suite failed on:$FAILED"
-            exit 1
-          fi
+          PROJECTS: ${{ steps.frameworks.outputs.snapshot }}
+        run: bash .assertions-ci/scripts/run_suites.sh
 
       - name: Merge coverage reports
         id: coverage
@@ -313,18 +288,16 @@ jobs:
             exit failed
           }'
 
-      - name: Pack core
-        if: inputs.has-core
-        run: >-
-          dotnet pack "src/${PACKAGE}/${PACKAGE}.csproj" --configuration Release --no-build --output ./artifacts
-          -p:ApiCompatGenerateSuppressionFile=true
+      - name: Pack
+        env:
+          PACKAGES: ${{ steps.layout.outputs.packages }}
+        run: |
+          for ID in $PACKAGES; do
+            dotnet pack "src/${ID}/${ID}.csproj" --configuration Release --no-build --output ./artifacts \
+              -p:ApiCompatGenerateSuppressionFile=true
+          done
 
-      - name: Pack adapter
-        run: >-
-          dotnet pack "src/${PACKAGE}.TUnit/${PACKAGE}.TUnit.csproj" --configuration Release --no-build --output ./artifacts
-          -p:ApiCompatGenerateSuppressionFile=true
-
-      # Both packs pass ApiCompatGenerateSuppressionFile=true, so pack regenerates each CompatibilitySuppressions.xml
+      # Every pack passes ApiCompatGenerateSuppressionFile=true, so pack regenerates each CompatibilitySuppressions.xml
       # instead of failing, whatever the project sets. A changed or new file means the public API differs from the
       # baseline in a way the committed file does not record. Fail, so the regenerated file is committed and the API
       # change is reviewed in the pull request. A new file counts even where a .gitignore pattern would hide it. Line
@@ -344,31 +317,42 @@ jobs:
           fi
           exit 1
 
-      - name: Locate adapter package
-        id: adapter
+      - name: Locate packages
+        # One of each, all with the same version, which the steps below test.
+        id: packed
+        env:
+          PACKAGES: ${{ steps.layout.outputs.packages }}
         run: |
           shopt -s nullglob
-          NUPKGS=(./artifacts/"${PACKAGE}".TUnit.[0-9]*.nupkg)
-          if [ "${#NUPKGS[@]}" -ne 1 ]; then
-            echo "::error::Expected exactly one ${PACKAGE}.TUnit .nupkg in ./artifacts, found ${#NUPKGS[@]}"
-            ls -la ./artifacts
-            exit 1
-          fi
-          FILE=$(basename "${NUPKGS[0]}")
-          VERSION=${FILE#"${PACKAGE}.TUnit."}
-          VERSION=${VERSION%.nupkg}
-          echo "nupkg=${NUPKGS[0]}" >> "$GITHUB_OUTPUT"
+          VERSION=""
+          for ID in $PACKAGES; do
+            NUPKGS=(./artifacts/"${ID}".[0-9]*.nupkg)
+            if [ "${#NUPKGS[@]}" -ne 1 ]; then
+              echo "::error::Expected exactly one ${ID} .nupkg in ./artifacts, found ${#NUPKGS[@]}"
+              ls -la ./artifacts
+              exit 1
+            fi
+            FOUND=$(basename "${NUPKGS[0]}" .nupkg)
+            FOUND=${FOUND#"${ID}."}
+            if [ -n "$VERSION" ] && [ "$FOUND" != "$VERSION" ]; then
+              echo "::error::The packages have one version, but ${ID} has ${FOUND} and the others have ${VERSION}"
+              exit 1
+            fi
+            VERSION="$FOUND"
+          done
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "Adapter package: ${NUPKGS[0]} (version $VERSION)"
+          echo "Version $VERSION of: $PACKAGES"
 
       - name: TUnit minimum of the release
         # What consumers get is the minimum TUnit version in the packed adapter, so the contract job runs on that one.
         # A minimum older than TUnitContractMinimum of the contract tests skips them: it does not have every fix yet.
-        if: inputs.release
+        if: inputs.release && steps.layout.outputs.tunit == 'true'
         id: tunit
         env:
-          NUPKG: ${{ steps.adapter.outputs.nupkg }}
-        run: python3 .assertions-ci/scripts/tunit_contract.py "$NUPKG" .assertions-ci/tests/TUnitContract/TUnitContract.csproj
+          VERSION: ${{ steps.packed.outputs.version }}
+        run: >-
+          python3 .assertions-ci/scripts/tunit_contract.py "./artifacts/${PACKAGE}.TUnit.${VERSION}.nupkg"
+          .assertions-ci/tests/TUnitContract/TUnitContract.csproj
 
       - name: Dependency minimum gate
         # scripts/dependency_minimums.py compares the dependency minimums of the packed packages with the highest
@@ -389,7 +373,7 @@ jobs:
         env:
           # renovate: datasource=nuget depName=Meziantou.Framework.NuGetPackageValidation.Tool
           NUGET_VALIDATION_VERSION: 2.0.31
-          VERSION: ${{ steps.adapter.outputs.version }}
+          VERSION: ${{ steps.packed.outputs.version }}
         run: |
           dotnet tool install Meziantou.Framework.NuGetPackageValidation.Tool \
             --version "$NUGET_VALIDATION_VERSION" --tool-path "$RUNNER_TEMP/nuget-validation"
@@ -414,62 +398,63 @@ jobs:
         run: python3 .assertions-ci/scripts/package_files.py ./artifacts/*.nupkg
 
       - name: External-consumer smoke test
-        # The smoke project consumes the adapter only through PackageReference, from the just-packed local
+        # A smoke project consumes a package only through PackageReference, from the just-packed local
         # feed (its NuGet.config maps <Package>.* to ../../artifacts). SmokePackageVersion pins the exact
         # packed version; absolute --source paths avoid NuGet's fragile relative-path handling on Linux.
         # No locked mode here: the package was packed in this run, so its hash can't be in a lock file.
+        # A project that does not build does not stop the build of the others.
         env:
-          SMOKE_VERSION: ${{ steps.adapter.outputs.version }}
-          FRAMEWORKS: ${{ steps.frameworks.outputs.smoke }}
+          SMOKE_VERSION: ${{ steps.packed.outputs.version }}
+          SMOKE: ${{ steps.layout.outputs.smoke }}
+          PROJECTS: ${{ steps.frameworks.outputs.smoke }}
         run: |
-          SMOKE="tests/${PACKAGE}.TUnit.SmokeTest/${PACKAGE}.TUnit.SmokeTest.csproj"
-          dotnet restore "$SMOKE" \
-            --force-evaluate \
-            -p:SmokePackageVersion="$SMOKE_VERSION" \
-            --source "$GITHUB_WORKSPACE/artifacts" \
-            --source "https://api.nuget.org/v3/index.json"
-          dotnet build "$SMOKE" --configuration Release --no-restore -p:SmokePackageVersion="$SMOKE_VERSION"
-          FAILED=""
-          for TFM in $FRAMEWORKS; do
-            echo "::group::Smoke test on $TFM"
-            dotnet run --project "$SMOKE" --framework "$TFM" --configuration Release --no-build \
-              -p:SmokePackageVersion="$SMOKE_VERSION" || FAILED="$FAILED $TFM"
-            echo "::endgroup::"
+          FAILED=0
+          for NAME in $SMOKE; do
+            PROJECT="tests/${NAME}/${NAME}.csproj"
+            if ! dotnet restore "$PROJECT" \
+              --force-evaluate \
+              -p:SmokePackageVersion="$SMOKE_VERSION" \
+              --source "$GITHUB_WORKSPACE/artifacts" \
+              --source "https://api.nuget.org/v3/index.json" ||
+              ! dotnet build "$PROJECT" --configuration Release --no-restore -p:SmokePackageVersion="$SMOKE_VERSION"; then
+              echo "::error::The smoke test $NAME does not build against the packed packages"
+              FAILED=1
+            fi
           done
-          if [ -n "$FAILED" ]; then
-            echo "::error::Smoke test failed on:$FAILED"
-            exit 1
-          fi
+          if [ "$FAILED" -ne 0 ]; then exit 1; fi
+          bash .assertions-ci/scripts/run_suites.sh -p:SmokePackageVersion="$SMOKE_VERSION"
 
       - name: README code samples
         # Every C# sample in the READMEs compiles against the packed packages, the way a consumer would paste it:
-        # scripts/readme_samples.py writes tests/.readme-samples/ from the smoke test project (its package
+        # scripts/readme_samples.py writes a project to tests/.readme-samples/ from each smoke test project (its package
         # references, the packed version, implicit usings and nullable on, a nullable warning as an error) with #line
         # directives back to each README line. With readme-samples: enforce a failure fails the build. With report it
         # is a warning: the first ten errors as annotations on their README lines (GitHub's limit per step), all of
         # them in the job summary. A README code block that no fence closes fails the step in both modes (exit code 3
         # of the script): GitHub and nuget.org would render the rest of that README as code.
         env:
-          VERSION: ${{ steps.adapter.outputs.version }}
-          FRAMEWORKS: ${{ steps.frameworks.outputs.smoke }}
+          VERSION: ${{ steps.packed.outputs.version }}
+          PROJECTS: ${{ steps.frameworks.outputs.smoke }}
           MODE: ${{ inputs.readme-samples }}
         run: |
-          PROJECT=tests/.readme-samples/ReadmeSamples.csproj
           LOG="$RUNNER_TEMP/readme-samples.log"
           STATUS=0
-          python3 .assertions-ci/scripts/readme_samples.py "$PACKAGE" "$VERSION" "$FRAMEWORKS" > "$LOG" 2>&1 || STATUS=$?
+          python3 .assertions-ci/scripts/readme_samples.py "$PACKAGE" "$VERSION" "$PROJECTS" > "$LOG" 2>&1 || STATUS=$?
           if [ "$STATUS" -eq 3 ]; then
             cat "$LOG"
             echo "::error::A README has a code block that no fence closes (see above); GitHub and nuget.org render the rest of it as code."
             exit 1
           fi
           if [ "$STATUS" -eq 0 ]; then
-            {
-              dotnet restore "$PROJECT" --force-evaluate \
-                --source "$GITHUB_WORKSPACE/artifacts" \
-                --source "https://api.nuget.org/v3/index.json" &&
-              dotnet build "$PROJECT" --configuration Release --no-restore
-            } >> "$LOG" 2>&1 || STATUS=$?
+            # Every project, also after a failure: a sample can fail in one test framework only.
+            for PROJECT in tests/.readme-samples/*/ReadmeSamples.csproj; do
+              {
+                dotnet restore "$PROJECT" --force-evaluate \
+                  --source "$GITHUB_WORKSPACE/artifacts" \
+                  --source "https://api.nuget.org/v3/index.json" &&
+                dotnet build "$PROJECT" --configuration Release --no-restore
+              } >> "$LOG" 2>&1 || STATUS=$?
+            done
           fi
           head -1 "$LOG"
           if [ "$STATUS" -eq 0 ]; then
@@ -481,13 +466,13 @@ jobs:
             echo "::error::README samples do not compile against the packed packages (see the errors above)."
             exit 1
           fi
-          ERRORS=$(grep -E ': error [A-Z]+[0-9]+:' "$LOG" | sed -E 's/ \[[^]]*\]$//' | sed -E "s#^$GITHUB_WORKSPACE/##" \
+          ERRORS=$(grep -E ': error [A-Za-z]+[0-9]+:' "$LOG" | sed -E 's/ \[[^]]*\]$//' | sed -E "s#^$GITHUB_WORKSPACE/##" \
             | sort -u || true)
           if [ -z "$ERRORS" ]; then
             # No compiler error: the generation or the restore failed.
             cat "$LOG"
           else
-            echo "$ERRORS" | sed -E 's#^(.+)\(([0-9]+),([0-9]+)\): error ([A-Z]+[0-9]+): #::warning file=\1,line=\2,col=\3::\4 #'
+            echo "$ERRORS" | sed -E 's#^(.+)\(([0-9]+),([0-9]+)\): error ([A-Za-z]+[0-9]+): #::warning file=\1,line=\2,col=\3::\4 #'
             {
               echo "### README samples that do not compile"
               echo
@@ -499,28 +484,32 @@ jobs:
           echo "::warning::README samples do not compile against the packed packages (readme-samples: report; enforce makes this fail the build)."
 
       - name: Native AOT gate
-        # Publishes the smoke consumer with Native AOT and runs the native executable, which executes the
+        # Publishes each smoke consumer with Native AOT and runs the native executable, which executes the
         # smoke tests compiled ahead of time. PublishAot is passed to the restore as well, so the ILCompiler
         # packages are in the restore graph; without that, publish silently produces a managed build. One native
-        # executable per target framework; a failure on one framework does not stop the others.
+        # executable per project and target framework; a failure of one does not stop the others. A project whose test
+        # framework cannot run natively says so with <SmokeNativeAot>false</SmokeNativeAot>.
         env:
-          SMOKE_VERSION: ${{ steps.adapter.outputs.version }}
-          FRAMEWORKS: ${{ steps.frameworks.outputs.smoke }}
+          SMOKE_VERSION: ${{ steps.packed.outputs.version }}
+          PROJECTS: ${{ steps.frameworks.outputs.smoke }}
         run: |
-          SMOKE="tests/${PACKAGE}.TUnit.SmokeTest/${PACKAGE}.TUnit.SmokeTest.csproj"
-          dotnet restore "$SMOKE" \
-            --runtime linux-x64 \
-            --force-evaluate \
-            -p:PublishAot=true \
-            -p:SmokePackageVersion="$SMOKE_VERSION" \
-            --source "$GITHUB_WORKSPACE/artifacts" \
-            --source "https://api.nuget.org/v3/index.json"
-          # Publishes, checks and runs the native executable of one framework; returns 1 on the first failure.
+          # Restores a smoke project for the native publish.
+          restore_aot() {
+            dotnet restore "$1" \
+              --runtime linux-x64 \
+              --force-evaluate \
+              -p:PublishAot=true \
+              -p:SmokePackageVersion="$SMOKE_VERSION" \
+              --source "$GITHUB_WORKSPACE/artifacts" \
+              --source "https://api.nuget.org/v3/index.json"
+          }
+          # Publishes, checks and runs the native executable of a project on one framework; returns 1 on the first failure.
           native_aot() {
-            local TFM="$1"
-            local OUT="$RUNNER_TEMP/aot/$TFM"
+            local NAME="$1"
+            local TFM="$2"
+            local OUT="$RUNNER_TEMP/aot/$NAME/$TFM"
             local EXE="$OUT/Smoke.Consumer"
-            if ! dotnet publish "$SMOKE" \
+            if ! dotnet publish "tests/$NAME/$NAME.csproj" \
               --framework "$TFM" \
               --configuration Release \
               --runtime linux-x64 \
@@ -528,7 +517,7 @@ jobs:
               -p:PublishAot=true \
               -p:SmokePackageVersion="$SMOKE_VERSION" \
               --output "$OUT"; then
-              echo "::error::Native AOT publish failed on $TFM"
+              echo "::error::Native AOT publish of $NAME failed on $TFM"
               return 1
             fi
             if [ ! -x "$EXE" ]; then
@@ -541,23 +530,41 @@ jobs:
               return 1
             fi
             if [ -e "$OUT/Smoke.Consumer.dll" ]; then
-              echo "::error::Smoke.Consumer.dll is present, so the $TFM publish was managed, not Native AOT"
+              echo "::error::Smoke.Consumer.dll is present, so the $TFM publish of $NAME was managed, not Native AOT"
               return 1
             fi
-            echo "Native executable ($TFM): $(file "$EXE")"
+            echo "Native executable ($NAME, $TFM): $(file "$EXE")"
             if ! "$EXE"; then
-              echo "::error::The native smoke test failed on $TFM"
+              echo "::error::The native smoke test $NAME failed on $TFM"
               return 1
             fi
           }
           FAILED=""
-          for TFM in $FRAMEWORKS; do
-            echo "::group::Native AOT on $TFM"
-            native_aot "$TFM" || FAILED="$FAILED $TFM"
-            echo "::endgroup::"
-          done
+          COUNT=0
+          while read -r -u 3 NAME FRAMEWORKS; do
+            NATIVE=$(dotnet msbuild "tests/$NAME/$NAME.csproj" -getProperty:SmokeNativeAot)
+            if [ "$NATIVE" = false ]; then
+              echo "::notice::$NAME does not run with Native AOT (SmokeNativeAot is false)"
+              continue
+            fi
+            COUNT=$((COUNT + 1))
+            if ! restore_aot "tests/$NAME/$NAME.csproj"; then
+              echo "::error::The restore of $NAME for Native AOT failed"
+              FAILED="$FAILED, $NAME"
+              continue
+            fi
+            for TFM in $FRAMEWORKS; do
+              echo "::group::$NAME with Native AOT on $TFM"
+              native_aot "$NAME" "$TFM" || FAILED="$FAILED, $NAME on $TFM"
+              echo "::endgroup::"
+            done
+          done 3<<< "$PROJECTS"
+          if [ "$COUNT" -eq 0 ]; then
+            echo "::error::No smoke test ran with Native AOT: one of them must, as every package of the family supports it"
+            exit 1
+          fi
           if [ -n "$FAILED" ]; then
-            echo "::error::Native AOT gate failed on:$FAILED"
+            echo "::error::Native AOT gate failed: ${FAILED#, }"
             exit 1
           fi
 
@@ -570,14 +577,12 @@ jobs:
         if: inputs.release
         id: release
         env:
-          HAS_CORE: ${{ inputs.has-core }}
+          PACKAGES: ${{ steps.layout.outputs.packages }}
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           OUT="$RUNNER_TEMP/release"
-          IDS=("${PACKAGE}.TUnit")
-          if [ "$HAS_CORE" = true ]; then IDS=("$PACKAGE" "${PACKAGE}.TUnit"); fi
           TIMESTAMP=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-          for ID in "${IDS[@]}"; do
+          for ID in $PACKAGES; do
             for EXT in nupkg snupkg; do
               FILE="artifacts/${ID}.${VERSION}.${EXT}"
               if [ ! -f "$FILE" ]; then
@@ -650,13 +655,6 @@ jobs:
         shell: bash   # Git Bash on Windows, so that every step reads the same on each system
 
     steps:
-      - name: Validate inputs
-        run: |
-          if [[ ! "$PACKAGE" =~ ^[A-Z][A-Za-z0-9]*Assertions$ ]]; then
-            echo "::error::Input 'package' must be a package name such as LogAssertions, got '$PACKAGE'"
-            exit 1
-          fi
-
       - name: Checkout
         # The whole history, as in the Linux job: a build on GitHub Actions maps source paths only with the .git folder.
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -676,6 +674,15 @@ jobs:
           sparse-checkout: scripts
           persist-credentials: false
 
+      - name: Packages and test projects
+        # The names of what the repository has, from the inputs, which this checks too (see the script).
+        id: layout
+        env:
+          HAS_CORE: ${{ inputs.has-core }}
+          ADAPTERS: ${{ inputs.adapters }}
+          TEST_FRAMEWORKS: ${{ inputs.test-frameworks }}
+        run: bash .assertions-ci/scripts/package_layout.sh
+
       - name: Setup .NET
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
@@ -684,7 +691,9 @@ jobs:
       - name: Target frameworks
         id: frameworks
         env:
-          HAS_CORE: ${{ inputs.has-core }}
+          SUITES: ${{ steps.layout.outputs.suites }}
+          SNAPSHOT: ${{ steps.layout.outputs.snapshot }}
+          SMOKE: ${{ steps.layout.outputs.smoke }}
         run: bash .assertions-ci/scripts/target_frameworks.sh
 
       - name: Setup .NET for the other target frameworks
@@ -699,66 +708,22 @@ jobs:
       - name: Build
         run: dotnet build --configuration Release --no-restore
 
-      - name: Test core suite
+      - name: Test suites
         # With coverage outside a release (not on Linux ARM64), with the settings and the output of the Linux job.
-        if: inputs.has-core
         env:
-          FRAMEWORKS: ${{ steps.frameworks.outputs.core }}
+          PROJECTS: ${{ steps.frameworks.outputs.suites }}
         run: |
-          COVERAGE=()
-          if [ "$WITH_COVERAGE" = "true" ]; then
-            COVERAGE=(-- --coverage --coverage-settings .config/codecoverage.settings.xml \
-              --coverage-output coverage.cobertura.xml --coverage-output-format=cobertura)
-          fi
-          FAILED=""
-          for TFM in $FRAMEWORKS; do
-            echo "::group::Core suite on $TFM"
-            dotnet run --project "tests/${PACKAGE}.Tests/${PACKAGE}.Tests.csproj" \
-              --framework "$TFM" --configuration Release --no-build "${COVERAGE[@]}" || FAILED="$FAILED $TFM"
-            echo "::endgroup::"
-          done
-          if [ -n "$FAILED" ]; then
-            echo "::error::Core suite failed on:$FAILED"
-            exit 1
-          fi
-
-      - name: Test adapter suite
-        # With coverage as the core suite.
-        env:
-          FRAMEWORKS: ${{ steps.frameworks.outputs.adapter }}
-        run: |
-          COVERAGE=()
-          if [ "$WITH_COVERAGE" = "true" ]; then
-            COVERAGE=(-- --coverage --coverage-settings .config/codecoverage.settings.xml \
-              --coverage-output coverage.cobertura.xml --coverage-output-format=cobertura)
-          fi
-          FAILED=""
-          for TFM in $FRAMEWORKS; do
-            echo "::group::Adapter suite on $TFM"
-            dotnet run --project "tests/${PACKAGE}.TUnit.Tests/${PACKAGE}.TUnit.Tests.csproj" \
-              --framework "$TFM" --configuration Release --no-build "${COVERAGE[@]}" || FAILED="$FAILED $TFM"
-            echo "::endgroup::"
-          done
-          if [ -n "$FAILED" ]; then
-            echo "::error::Adapter suite failed on:$FAILED"
-            exit 1
+          if [ "$WITH_COVERAGE" = true ]; then
+            bash .assertions-ci/scripts/run_suites.sh -- --coverage --coverage-settings .config/codecoverage.settings.xml \
+              --coverage-output coverage.cobertura.xml --coverage-output-format=cobertura
+          else
+            bash .assertions-ci/scripts/run_suites.sh
           fi
 
       - name: Test snapshot suite
         env:
-          FRAMEWORKS: ${{ steps.frameworks.outputs.snapshot }}
-        run: |
-          FAILED=""
-          for TFM in $FRAMEWORKS; do
-            echo "::group::Snapshot suite on $TFM"
-            dotnet run --project "tests/${PACKAGE}.TUnit.SnapshotTests/${PACKAGE}.TUnit.SnapshotTests.csproj" \
-              --framework "$TFM" --configuration Release --no-build || FAILED="$FAILED $TFM"
-            echo "::endgroup::"
-          done
-          if [ -n "$FAILED" ]; then
-            echo "::error::Snapshot suite failed on:$FAILED"
-            exit 1
-          fi
+          PROJECTS: ${{ steps.frameworks.outputs.snapshot }}
+        run: bash .assertions-ci/scripts/run_suites.sh
 
       - name: Collect coverage reports
         # One file per suite and framework, named after both and the system, so that the upload job can take the

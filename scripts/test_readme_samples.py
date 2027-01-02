@@ -15,13 +15,13 @@ import readme_samples as rs
 Q = '"' * 3  # the delimiter of a raw string literal
 
 
-def _sample(*lines, first_line=10):
-    return rs.Sample("README.md", first_line, list(lines))
+def _sample(*lines, first_line=10, symbols=()):
+    return rs.Sample("README.md", first_line, list(lines), symbols=symbols)
 
 
 def _kinds(*lines):
-    usings, parts, file_scoped = rs.parts_of(_sample(*lines))
-    return [text for _, text in usings], [(part.kind, part.start, part.lines) for part in parts], file_scoped
+    usings, parts = rs.parts_of(_sample(*lines))
+    return [text for _, text in usings], [(part.kind, part.start, part.lines) for part in parts]
 
 
 class SamplesOfTests(unittest.TestCase):
@@ -110,120 +110,181 @@ class SamplesOfTests(unittest.TestCase):
 
 class PartsTests(unittest.TestCase):
     def test_leading_usings_are_hoisted(self):
-        usings, parts, _ = _kinds("// header", "using System.Numerics;", "global using static System.Math;",
-                                  "using V = System.Numerics.Vector3;", "", "var v = new V();", "using var x = Make();")
+        usings, parts = _kinds("// header", "using System.Numerics;", "global using static System.Math;",
+                               "using V = System.Numerics.Vector3;", "", "var v = new V();", "using var x = Make();")
         self.assertEqual(usings, ["using System.Numerics;", "global using static System.Math;",
                                   "using V = System.Numerics.Vector3;"])
         self.assertEqual(parts, [("statements", 5, ["var v = new V();", "using var x = Make();"])])
 
     def test_statements_with_continuations_and_blank_lines_stay_one_part(self):
-        _, parts, _ = _kinds("await Assert.That(x)", "    .IsEqualTo(1);", "", "// next", "await Run();")
+        _, parts = _kinds("await Assert.That(x)", "    .IsEqualTo(1);", "", "// next", "await Run();")
         self.assertEqual(len(parts), 1)
         self.assertEqual(parts[0][2][-1], "await Run();")
 
     def test_static_local_function_is_a_statement(self):
-        _, parts, _ = _kinds("static int Twice(int x) => x * 2;", "await Assert.That(Twice(2)).IsEqualTo(4);")
+        _, parts = _kinds("static int Twice(int x) => x * 2;", "await Assert.That(Twice(2)).IsEqualTo(4);")
         self.assertEqual([kind for kind, _, _ in parts], ["statements"])
 
     def test_member_with_attribute_and_body(self):
-        _, parts, _ = _kinds("[Test]", "public async Task Works()", "{", "    await Task.Yield();", "}")
+        _, parts = _kinds("[Test]", "public async Task Works()", "{", "    await Task.Yield();", "}")
         self.assertEqual(parts, [("member", 0, ["[Test]", "public async Task Works()", "{", "    await Task.Yield();",
                                                 "}"])])
 
     def test_attribute_before_a_type_makes_a_type(self):
-        _, parts, _ = _kinds("[NotInParallel]", "public class MyTests", "{", "}")
+        _, parts = _kinds("[NotInParallel]", "public class MyTests", "{", "}")
         self.assertEqual(parts[0][0], "type")
 
+    def test_an_attribute_on_the_line_of_its_declaration(self):
+        for lines, parts in (
+            (["[A] public class C { }", "var c = new C();"], [("type", 0), ("statements", 1)]),
+            (["[A] [B(\"]\", D[1])] /* [ */ record R(int X);", "[A] enum E { }", "int a = 1;"], [("type", 0), ("type", 1), ("statements", 2)]),
+            (["[A(", "  B[1],", "  \"]\")] public class C", "{", "}", "int a = 1;"], [("type", 0), ("statements", 5)]),
+            (["[A]", "", "public", "// c", "sealed class C { }", "int a = 1;"], [("type", 0), ("statements", 5)]),
+            (["[assembly: A(C.V)] [B] public class C { }", "int a = 1;"], [("assembly", 0), ("type", 0), ("statements", 1)]),
+            (["[assembly: A(C.V)] [B]", "public class C { }", "int a = 1;"], [("assembly", 0), ("type", 0), ("statements", 2)]),
+            (["[A] public void M() { }", "[A] static void N() { }", "M();"], [("member", 0), ("member", 1), ("statements", 2)]),
+            (["[A] public void M()", "{", "    class_ = [1];", "}", "M();"], [("member", 0), ("statements", 4)]),
+            (["[A] public int[] P { get; } =", "  [1, 2];", "int a = 1;"], [("member", 0), ("statements", 2)]),
+        ):
+            with self.subTest(lines=lines):
+                self.assertEqual([(kind, start) for kind, start, _ in _kinds(*lines)[1]], parts)
+
     def test_static_readonly_field_then_statements(self):
-        _, parts, _ = _kinds("static readonly Filter F = Filter.All(", "    A,", "    B);", "",
-                             "await Assert.That(c).Has(F);")
+        _, parts = _kinds("static readonly Filter F = Filter.All(", "    A,", "    B);", "",
+                          "await Assert.That(c).Has(F);")
         self.assertEqual([(kind, start) for kind, start, _ in parts], [("member", 0), ("statements", 4)])
 
     def test_expression_bodied_member_across_lines(self):
-        _, parts, _ = _kinds("public static bool Near(this P p, P q)", "    => p.X == q.X;", "await Run();")
+        _, parts = _kinds("public static bool Near(this P p, P q)", "    => p.X == q.X;", "await Run();")
         self.assertEqual([(kind, start) for kind, start, _ in parts], [("member", 0), ("statements", 2)])
 
     def test_type_then_statements(self):
-        _, parts, _ = _kinds("file static class Helpers", "{", "    public static int One() => 1;", "}",
-                             "// Now in tests:", "await Assert.That(Helpers.One()).IsEqualTo(1);")
+        _, parts = _kinds("file static class Helpers", "{", "    public static int One() => 1;", "}",
+                          "// Now in tests:", "await Assert.That(Helpers.One()).IsEqualTo(1);")
         self.assertEqual([(kind, start) for kind, start, _ in parts], [("type", 0), ("statements", 5)])
 
     def test_assembly_attribute(self):
-        _, parts, _ = _kinds("[assembly: Some.Attribute]")
-        self.assertEqual(parts[0][0], "assembly")
+        _, parts = _kinds("[assembly: Some.Attribute]", "[assembly: Other(", "    1)]", "", "[Test]",
+                          "public async Task T() { }")
+        self.assertEqual([(kind, start) for kind, start, _ in parts], [("assembly", 0), ("assembly", 1), ("member", 4)])
+
+    def test_assembly_attribute_before_a_file_scoped_namespace(self):
+        self.assertEqual(_kinds("using X;", "", "[assembly: A]", "", "namespace My.Tests;", "public class T { }"),
+                         (["using X;"], [("assembly", 2, ["[assembly: A]"]), ("file", 4, ["namespace My.Tests;", "public class T { }"])]))
 
     def test_file_scoped_namespace(self):
-        usings, parts, file_scoped = _kinds("using X;", "namespace My.Tests;", "public class A { }")
-        self.assertEqual((usings, parts, file_scoped), (["using X;"], [], 1))
+        self.assertEqual(_kinds("using X;", "namespace My.Tests;", "public class A { }"),
+                         (["using X;"], [("file", 1, ["namespace My.Tests;", "public class A { }"])]))
 
     def test_braces_in_strings_comments_and_characters_do_not_count(self):
-        _, parts, _ = _kinds('var a = "{";', "var b = '{';", 'var c = @"x\\" + "}"; // {', "/* { */ var d = 1;",
-                             'var e = $"{a}";', "var f = @\"\"\"{\"\"\";", "public int X => 1;")
+        _, parts = _kinds('var a = "{";', "var b = '{';", 'var c = @"x\\" + "}"; // {', "/* { */ var d = 1;",
+                          'var e = $"{a}";', "var f = @\"\"\"{\"\"\";", "public int X => 1;")
         self.assertEqual([(kind, start) for kind, start, _ in parts], [("statements", 0), ("member", 6)])
 
     def test_escaped_quote_does_not_end_a_string(self):
-        _, parts, _ = _kinds('var a = "say \\"{\\" twice";', "public int X => 1;")
+        _, parts = _kinds('var a = "say \\"{\\" twice";', "public int X => 1;")
         self.assertEqual([(kind, start) for kind, start, _ in parts], [("statements", 0), ("member", 1)])
 
+    def test_a_string_in_an_interpolated_string_has_its_own_quotes(self):
+        for text in ('$"{F("(", "/*", \'"\', $"{1}")}"', '$"{{ \\" {a}"', '$"{a["k"]} }} {new { B = "}" }}"', '$"{a}', '$@"{F("/*")}"', '$"{1 /* " */}"'):
+            with self.subTest(text=text):
+                _, parts = _kinds(f"var a = {text};", ";", "public int X => 1;")
+                self.assertEqual([(kind, start) for kind, start, _ in parts], [("statements", 0), ("member", 2)])
+
+    def test_the_text_of_a_directive_is_no_code(self):
+        _, parts = _kinds("#pragma warning disable X // it's (", "var a = 1;", "#error it's ( /* a", "public int X => 1;")
+        self.assertEqual([(kind, start) for kind, start, _ in parts], [("statements", 1), ("member", 3)])
+
+    def test_a_block_comment_and_a_region_are_blank(self):
+        sample = _sample("/* a", "#if X", "using Y;", "b */ using Z; /* c", "*/ /* d */ int e = 1; // f /* g", "  # region it's (", "#endregion")
+        self.assertEqual(sample.lines, ["    ", "     ", "        ", "     using Z;     ", "           int e = 1; // f /* g", "", ""])
+        self.assertEqual(rs.parts_of(sample)[0], [(3, "using Z;")])
+
+    def test_a_directive_behind_a_comment_stays_for_the_compiler(self):
+        self.assertEqual(_sample("/* a */ #define X", "/* b", "*/ #nullable enable // c").lines, ["/* a */ #define X", "    ", "*/ #nullable enable // c"])
+
+    def test_a_block_comment_that_never_ends_stays_for_the_compiler(self):
+        text = rs.render(_sample("class T { }", "", "/* a", "b"), 1)
+        self.assertIn('#line 12 "README.md"\n/* a\nb\n', text)
+
+    def test_only_the_lines_that_compile_have_parts(self):
+        lines = ("#if X", "class A {", "#else", "#endif", "public int P => 1;", "#if X", "}", "#endif", "Run();")
+        _, parts = _kinds(*lines)
+        self.assertEqual([(kind, start) for kind, start, _ in parts], [("member", 4), ("statements", 8)])
+        _, parts = rs.parts_of(_sample(*lines, symbols=["X"]))
+        self.assertEqual([(part.kind, part.start) for part in parts], [("type", 1), ("statements", 8)])
+
+    def test_a_block_comment_between_declarations_is_dropped(self):
+        _, parts = _kinds("class A { }", "/* one", "two */ class B { }")
+        self.assertEqual(parts, [("type", 0, ["class A { }"]), ("type", 2, ["       class B { }"])])
+
     def test_open_block_comment_spans_lines(self):
-        _, parts, _ = _kinds("/* one {", "two { */", "var a = 1;")
+        _, parts = _kinds("/* one {", "two { */", "var a = 1;")
         self.assertEqual([(kind, start) for kind, start, _ in parts], [("statements", 2)])
 
     def test_unterminated_literal_ends_with_the_line_and_its_brace_does_not_count(self):
-        _, parts, _ = _kinds("var c = '{", ";", "public int X => 1;")
+        _, parts = _kinds("var c = '{", ";", "public int X => 1;")
         self.assertEqual([(kind, start) for kind, start, _ in parts], [("statements", 0), ("member", 2)])
 
     def test_multi_line_raw_string_keeps_its_lines(self):
-        _, parts, _ = _kinds("var json = " + Q, "    [Information] hello", "    {", "    " + Q + ";",
-                             "await Run(json);")
+        _, parts = _kinds("var json = " + Q, "    [Information] hello", "    {", "    " + Q + ";",
+                          "await Run(json);")
         self.assertEqual([(kind, start) for kind, start, _ in parts], [("statements", 0)])
 
     def test_single_line_raw_and_empty_strings(self):
-        _, parts, _ = _kinds("var a = " + Q + "x { y" + Q + ";", 'var b = "";', "public int X => 1;")
+        _, parts = _kinds("var a = " + Q + "x { y" + Q + ";", 'var b = "";', "public int X => 1;")
         self.assertEqual([(kind, start) for kind, start, _ in parts], [("statements", 0), ("member", 2)])
 
     def test_multi_line_verbatim_string_keeps_its_lines(self):
-        _, parts, _ = _kinds('var s = @"first ""quoted""', "[second] {", '";', "await Run(s);")
+        _, parts = _kinds('var s = @"first ""quoted""', "[second] {", '";', "await Run(s);")
         self.assertEqual([(kind, start) for kind, start, _ in parts], [("statements", 0)])
 
     def test_collection_expression_and_arguments_across_lines(self):
-        _, parts, _ = _kinds("int[] a =", "[", "    1, 2", "];", "list.AddRange(", "    [1, 2, 3]);")
+        _, parts = _kinds("int[] a =", "[", "    1, 2", "];", "list.AddRange(", "    [1, 2, 3]);")
         self.assertEqual([(kind, start) for kind, start, _ in parts], [("statements", 0)])
 
     def test_indexer_continues_a_call_chain(self):
-        _, parts, _ = _kinds("await Assert.That(x).And", "    [0].IsNotNull();", "[Test]", "public void T() { }")
+        _, parts = _kinds("await Assert.That(x).And", "    [0].IsNotNull();", "[Test]", "public void T() { }")
         self.assertEqual([(kind, start) for kind, start, _ in parts], [("statements", 0), ("member", 2)])
 
     def test_alias_usings_and_leading_preprocessor_lines_are_hoisted(self):
-        usings, parts, _ = _kinds("#nullable enable", "using Alias = global::System.String;",
-                                  "using static global::System.Math;", "using Point = (int X, int Y);",
-                                  "using Names = System.Collections.Generic.List<string>;", "Point p = (1, 2);")
+        usings, parts = _kinds("#nullable enable", "using Alias = global::System.String;",
+                               "using static global::System.Math;", "using Point = (int X, int Y);",
+                               "using Names = System.Collections.Generic.List<string>;", "Point p = (1, 2);")
         self.assertEqual(usings, ["#nullable enable", "using Alias = global::System.String;",
                                   "using static global::System.Math;", "using Point = (int X, int Y);",
                                   "using Names = System.Collections.Generic.List<string>;"])
         self.assertEqual([(kind, start) for kind, start, _ in parts], [("statements", 5)])
 
     def test_using_declaration_is_a_statement(self):
-        usings, parts, _ = _kinds("using var stream = Open();", "using (var x = Make()) { }")
+        usings, parts = _kinds("using var stream = Open();", "using (var x = Make()) { }")
         self.assertEqual((usings, [kind for kind, _, _ in parts]), ([], ["statements"]))
 
     def test_later_preprocessor_line_stays_with_its_part(self):
-        _, parts, _ = _kinds("public int A => 1;", "#endregion", "await Run();")
+        _, parts = _kinds("public int A => 1;", "#nullable enable", "await Run();")
         self.assertEqual([(kind, start, lines) for kind, start, lines in parts],
-                         [("member", 0, ["public int A => 1;", "#endregion"]), ("statements", 2, ["await Run();"])])
+                         [("member", 0, ["public int A => 1;", "#nullable enable"]), ("statements", 2, ["await Run();"])])
 
     def test_lambda_with_braces_keeps_its_lines(self):
-        _, parts, _ = _kinds("Run(() =>", "{", "    public_value = 1;", "});")
+        _, parts = _kinds("Run(() =>", "{", "    public_value = 1;", "});")
         self.assertEqual(len(parts), 1)
 
     def test_comment_between_declarations_is_dropped(self):
-        _, parts, _ = _kinds("public int A => 1;", "// between", "", "public int B => 2;")
+        _, parts = _kinds("public int A => 1;", "// between", "", "public int B => 2;")
         self.assertEqual([(kind, start, lines) for kind, start, lines in parts],
                          [("member", 0, ["public int A => 1;"]), ("member", 3, ["public int B => 2;"])])
 
     def test_leading_comments_and_blank_lines_are_skipped(self):
-        _, parts, _ = _kinds("", "// intro", "var a = 1;")
+        _, parts = _kinds("", "// intro", "var a = 1;")
         self.assertEqual(parts, [("statements", 2, ["var a = 1;"])])
+
+
+    def test_a_directive_belongs_to_the_part_before_it(self):
+        _, parts = _kinds("[assembly: A]", "#line 5", "[assembly: B(", "#pragma warning disable X", "    2)]", "#nullable enable", "// c",
+                          "class T { }", "#nullable disable")
+        self.assertEqual(parts, [("assembly", 0, ["[assembly: A]", "#line 5"]),
+                                 ("assembly", 2, ["[assembly: B(", "#pragma warning disable X", "    2)]", "#nullable enable"]),
+                                 ("type", 7, ["class T { }", "#nullable disable"])])
 
 
 class RenderTests(unittest.TestCase):
@@ -254,6 +315,136 @@ class RenderTests(unittest.TestCase):
         text = rs.render(_sample("[assembly: A]", "public class T { }"), 1)
         self.assertNotIn("class Sample", text)
         self.assertLess(text.index("[assembly: A]"), text.index("namespace ReadmeSamples.Sample001"))
+        self.assertLess(text.index("namespace ReadmeSamples.Sample001"), text.index("public class T { }"))
+
+    def test_an_assembly_attribute_is_in_one_sample_only(self):
+        seen = set()
+        first, second, third = (rs.render(_sample(*lines), 1, seen) for lines in (
+            ("[assembly: A(1)]", "namespace My;", "class T { }"),
+            ("[assembly:  A(1)]", "[assembly: B]", "namespace My;", "class T { }"),
+            ("[assembly: A(1)]", "class T { }")))
+        self.assertIn('#line 10 "README.md"\n[assembly: A(1)]\n#line default\n#line 11 "README.md"\nnamespace ', first)
+        self.assertNotIn("A(1)", second + third)
+        self.assertIn("[assembly: B]", second)
+        self.assertIn("class T { }", third)
+
+    def attributes(self, *samples):
+        """The generated files of samples that end with the attribute [assembly: A("x")]."""
+        seen = set()
+        return [rs.render(_sample(*lines, '[assembly: A("x")]'), 1, seen) for lines in samples]
+
+    def test_an_assembly_attribute_with_a_name_of_another_alias_is_another_one(self):
+        for name in ("A", "AAttribute"):
+            with self.subTest(name=name):
+                files = self.attributes((f"using {name} = X.One;",), (f"using {name} = X.Two;",), (f"global using {name}=X.One;",), ())
+                self.assertEqual(['[assembly: A("x")]' in text for text in files], [True, True, False, True])
+
+    def test_an_alias_that_an_assembly_attribute_does_not_use_does_not_count(self):
+        files = self.attributes(("using B = X.One;",), ("using B = X.Two;",), ("using X;",))
+        self.assertEqual(['[assembly: A("x")]' in text for text in files], [True, False, False])
+
+    def test_the_directives_after_an_assembly_attribute_that_is_left_out_stay(self):
+        lines = ("using X;", "[assembly: A(", "    1)]", "#nullable disable", "[assembly: B] /*", "# c */", "class T { }")
+        seen = set()
+        first, second = (rs.render(_sample(*lines), 1, seen) for _ in range(2))
+        self.assertIn('#line 11 "README.md"\n[assembly: A(\n    1)]\n#nullable disable\n#line default\n#line 14 "README.md"\n'
+                      '[assembly: B]   \n#line default\nnamespace ', first)
+        self.assertIn('using X;\n#line default\n#line 13 "README.md"\n#nullable disable\n#line default\nnamespace ', second)
+
+    def test_comments_and_spaces_in_a_repeated_assembly_attribute_do_not_count(self):
+        seen = set()
+        texts = [rs.render(_sample(*lines), 1, seen) for lines in (
+            ('[assembly: A("a // b", 1)] // once',), ('[assembly:A("a // b",1)]',), ("[assembly: A( // the name", '    "a // b", /* the', "    number */ 1)]"),
+            ('[assembly: A("a // c", 1)]',), ('[assembly: A("a  // b", 1)]',), ('[assembly: A(@"a', 'b")]',), ('[assembly: A(@"a', '', 'b")]',))]
+        self.assertEqual(["[assembly" in text for text in texts], [True, False, False, True, True, True, True])
+
+    def test_an_assembly_attribute_twice_in_one_sample_stays(self):
+        seen = set()
+        self.assertEqual(rs.render(_sample("[assembly: A]", "[assembly: A]"), 1, seen).count("[assembly: A]"), 2)
+        self.assertNotIn("[assembly: A]", rs.render(_sample("[assembly: A]", "[assembly: A]"), 2, seen))
+
+    def test_an_assembly_attribute_finds_the_types_of_its_sample(self):
+        attribute = "[assembly: A(typeof(%s))]"
+        for lines, expected in (
+            ((attribute % "T", "class T { }"), []),
+            ((attribute % "My.Tests.T", "namespace My.Tests;", "class T { }"), ["using My = global::ReadmeSamples.Sample002.My;"]),
+            ((attribute % "My.Tests.T", "namespace My.Tests", "{", "class T { }", "}"), ["using My = global::ReadmeSamples.Sample002.My;"]),
+            ((attribute % "My.Other", "namespace My.Tests;"), []),
+            ((attribute % "Your.My.Tests.T", "namespace My.Tests;"), []),
+            ((attribute % "@My.@event.T", "namespace My.@event;"), ["using My = global::ReadmeSamples.Sample002.My;"]),
+            ((attribute % "@event.T", "namespace @event { class T { } }"), ["using @event = global::ReadmeSamples.Sample002.@event;"]),
+            ((attribute % "B.T", "namespace A { } namespace B { class T { } }"), ["using B = global::ReadmeSamples.Sample002.B;"]),
+            ((attribute % "A.B.T", "namespace A { namespace B { class T { } } }"), ["using A = global::ReadmeSamples.Sample002.A;"]),
+        ):
+            with self.subTest(lines=lines):
+                text = rs.render(_sample("using X;", *lines), 2)
+                usings = [line for line in text.split("\n") if line.startswith("using ")]
+                self.assertEqual(usings, ["using X;", "using global::ReadmeSamples.Sample002;", *expected])
+        self.assertNotIn("using", rs.render(_sample("class T { }"), 1))
+
+    def test_a_nested_namespace_is_not_the_name_that_an_assembly_attribute_uses(self):
+        text = rs.render(_sample("using Modes = X.Modes;", "[assembly: A(Modes.Default)]", "namespace Outer", "{", "#pragma warning disable X // {",
+                                 "    namespace Modes { public class T { } }", "}"), 1)
+        self.assertEqual([line for line in text.split("\n") if line.startswith("using ")],
+                         ["using Modes = X.Modes;", "using global::ReadmeSamples.Sample001;"])
+
+    def test_what_follows_an_assembly_attribute_on_its_line_goes_to_the_sample(self):
+        for lines, parts in (
+            (["[assembly: A(My.T.V)] namespace My { class T { } } // c"],
+             [("assembly", 0, ["[assembly: A(My.T.V)]"]), ("type", 0, [" " * 21 + " namespace My { class T { } } // c"])]),
+            (["[assembly: A(", "  \"]\", B[1])] class T", "{", "}"],
+             [("assembly", 0, ["[assembly: A(", "  \"]\", B[1])]"]), ("type", 1, [" " * 13 + " class T", "{", "}"])]),
+            (["  [assembly: A] [module: B] // c", "#nullable enable // [", "int a = 1;"],
+             [("assembly", 0, ["  [assembly: A]"]), ("assembly", 0, [" " * 15 + " [module: B] // c", "#nullable enable // ["]), ("statements", 2, ["int a = 1;"])]),
+            (["[assembly: A] namespace My;", "class T { }"], [("assembly", 0, ["[assembly: A]"]), ("file", 0, [" " * 13 + " namespace My;", "class T { }"])]),
+            (["[assembly: A(", "#pragma warning disable X // ]", ")]", "class T { }"],
+             [("assembly", 0, ["[assembly: A(", "#pragma warning disable X // ]", ")]"]), ("type", 3, ["class T { }"])]),
+        ):
+            with self.subTest(lines=lines):
+                self.assertEqual(_kinds(*lines)[1], parts)
+
+    def test_a_namespace_on_the_line_of_an_assembly_attribute_is_one_of_the_sample(self):
+        self.assertEqual(rs.render(_sample("[assembly: A(My.T.V)] namespace My;", "class T { }"), 1).split("\n")[3:-1], [
+            "using global::ReadmeSamples.Sample001;", "using My = global::ReadmeSamples.Sample001.My;", '#line 10 "README.md"', "[assembly: A(My.T.V)]",
+            "#line default", '#line 10 "README.md"', " " * 22 + "namespace ReadmeSamples.Sample001.My;", "class T { }", "#line default"])
+
+    def test_a_sample_has_the_lines_that_compile_with_its_symbols(self):
+        sample = _sample("#define Y", "#if X && Y // c", "using X;", "[assembly: A]", "class T { }", "#else", "#undef Z", "int a = 1;", "#endif")
+        self.assertEqual(rs.render(sample, 1).split("\n")[3:-1], [
+            '#line 10 "README.md"', "#if X", "#error The check of the README samples takes X as not defined, unlike this project", "#endif", "#line default",
+            '#line 10 "README.md"', "#define Y", "", "", "", "", "", "#undef Z", "#line default", "namespace ReadmeSamples.Sample001", "{",
+            "public partial class Sample : global::ReadmeSamples.Prelude", "{", "public async global::System.Threading.Tasks.Task RunAsync()", "{",
+            '#line 17 "README.md"', "int a = 1;", "", "#line default", "}", "}", "}"])
+        self.assertEqual(rs.render(sample.with_symbols({"X"}), 1).split("\n")[3:-1], [
+            '#line 10 "README.md"', "#if !X", "#error The check of the README samples takes X as defined, unlike this project", "#endif", "#line default",
+            '#line 10 "README.md"', "#define Y", "", "using X;", "#line default", "using global::ReadmeSamples.Sample001;",
+            '#line 13 "README.md"', "[assembly: A]", "#line default", "namespace ReadmeSamples.Sample001", "{",
+            '#line 14 "README.md"', "class T { }", "#line default", "}"])
+
+    def test_with_symbols_keeps_the_rest_of_the_sample(self):
+        sample = rs.Sample("README.md", 5, ["#if A", "a", "#endif"], "C:/README.md", ["NUnit"]).with_symbols(["A"])
+        self.assertEqual((sample.readme, sample.first_line, sample.lines, sample.source, sample.words),
+                         ("README.md", 5, ["", "a", ""], "C:/README.md", {"nunit"}))
+
+    def test_the_symbols_of_a_target_framework_are_those_of_the_sdk(self):
+        # What `dotnet build -c Release` of the .NET 11 SDK passes to the compiler for net10.0.
+        net10 = ("TRACE;RELEASE;NET;NET10_0;NETCOREAPP;NET5_0_OR_GREATER;NET6_0_OR_GREATER;NET7_0_OR_GREATER;NET8_0_OR_GREATER;NET9_0_OR_GREATER;"
+                 "NET10_0_OR_GREATER;NETCOREAPP1_0_OR_GREATER;NETCOREAPP1_1_OR_GREATER;NETCOREAPP2_0_OR_GREATER;NETCOREAPP2_1_OR_GREATER;"
+                 "NETCOREAPP2_2_OR_GREATER;NETCOREAPP3_0_OR_GREATER;NETCOREAPP3_1_OR_GREATER").split(";")
+        self.assertEqual(rs.symbols_of("net10.0"), set(net10))
+        self.assertEqual(rs.symbols_of("net11.0"), {*net10, "NET11_0", "NET11_0_OR_GREATER"} - {"NET10_0"})
+        self.assertEqual(rs.symbols_of("net10.0-windows"), set(net10))
+        for other in ("net48", "netstandard2.0", "netcoreapp3.1"):
+            self.assertEqual(rs.symbols_of(other), {"TRACE", "RELEASE"})
+
+    def test_a_line_that_is_left_out_is_empty(self):
+        text = rs.render(_sample("public int A => 1;", "// between", "", "#nullable enable"), 1)
+        self.assertIn('#line 10 "README.md"\npublic int A => 1;\n\n\n#nullable enable\n#line default', text)
+
+    def test_an_assembly_attribute_counts_only_where_it_compiles(self):
+        samples = (("#define X", "#if !X", '[assembly: A("x")]', "#endif"), ("#if !X", '[assembly: A("x")]', "#endif"), ('[assembly: A("x")]',))
+        seen = set()
+        self.assertEqual(['[assembly: A("x")]' in rs.render(_sample(*lines), 1, seen) for lines in samples], [False, True, False])
 
     def test_file_scoped_namespace_is_a_file_of_its_own_with_a_prefix(self):
         text = rs.render(_sample("using X;", "namespace My; // tests", "public class T { }"), 1)
@@ -274,6 +465,12 @@ class ProjectTests(unittest.TestCase):
         with open(path, "w", encoding="utf-8") as handle:
             handle.write(text)
 
+    SMOKE = "Demo.TUnit.SmokeTest net10.0"
+
+    def smoke(self, xml, name="Demo.TUnit.SmokeTest"):
+        self.write(f"tests/{name}/{name}.csproj", xml)
+        return ET.fromstring(xml)
+
     def repository(self):
         self.write("README.md", "```csharp\nawait Run();\n```\n```csharp no-compile\nx\n```\n")
         self.write("src/Demo/README.md", "```csharp\npublic class T { }\n```\n")
@@ -283,15 +480,18 @@ class ProjectTests(unittest.TestCase):
         self.write("tests/Demo.TUnit.SmokeTest/NuGet.config", "<configuration />")
 
     def test_package_references_take_the_packed_version(self):
-        self.repository()
-        csproj = os.path.join(self.root, "tests", "Demo.TUnit.SmokeTest", "Demo.TUnit.SmokeTest.csproj")
-        self.assertEqual(rs.package_references(csproj, "Demo", "1.2.3"),
-                         [(None, "TUnit", "1.83.0"), (None, "Demo.TUnit", "1.2.3")])
+        smoke = ET.fromstring('<Project><ItemGroup><PackageReference Include="TUnit" Version="1.83.0" />'
+                              '<PackageReference Include="Demo" Version="$(SmokePackageVersion)" />'
+                              '<PackageReference Include="Demo.TUnit" Version="$(SmokePackageVersion)" />'
+                              '<PackageReference Include="DemoOther" Version="2.0.0" /></ItemGroup></Project>')
+        self.assertEqual(rs.package_references(smoke, "Demo", "1.2.3"),
+                         [(None, "TUnit", "1.83.0"), (None, "Demo", "1.2.3"), (None, "Demo.TUnit", "1.2.3"),
+                          (None, "DemoOther", "2.0.0")])
 
     def test_framework_conditions_kept_and_other_conditions_dropped(self):
         net10 = "'$(TargetFramework)' == 'net10.0'"
         net11 = "'$(TargetFramework)' == 'net11.0'"
-        self.write("tests/Demo.TUnit.SmokeTest/Demo.TUnit.SmokeTest.csproj", f'''<Project>
+        smoke = ET.fromstring(f'''<Project>
   <ItemGroup><PackageReference Include="TUnit" Version="1.83.0" /></ItemGroup>
   <ItemGroup Condition="{net10}"><PackageReference Include="Lib" Version="10.0.1" /></ItemGroup>
   <ItemGroup Condition="{net11}"><PackageReference Include="Lib" Version="11.0.0" /></ItemGroup>
@@ -300,11 +500,10 @@ class ProjectTests(unittest.TestCase):
     <PackageReference Include="Demo.TUnit" Version="$(SmokePackageVersion)" />
   </ItemGroup>
 </Project>''')
-        csproj = os.path.join(self.root, "tests", "Demo.TUnit.SmokeTest", "Demo.TUnit.SmokeTest.csproj")
-        references = rs.package_references(csproj, "Demo", "1.2.3")
+        references = rs.package_references(smoke, "Demo", "1.2.3")
         self.assertEqual(references, [(None, "TUnit", "1.83.0"), (net10, "Lib", "10.0.1"), (net11, "Lib", "11.0.0"),
                                       (net11, "Other", "2.0.0"), (None, "Demo.TUnit", "1.2.3")])
-        text = rs.project("net10.0 net11.0", references)
+        text = rs.project(smoke, "Demo", "1.2.3", "net10.0 net11.0", "TUnit")
         self.assertIn('  <ItemGroup>\n    <PackageReference Include="TUnit" Version="1.83.0" />\n'
                       '    <PackageReference Include="Demo.TUnit" Version="1.2.3" />\n  </ItemGroup>', text)
         self.assertIn(f'  <ItemGroup Condition="{net10}">\n    <PackageReference Include="Lib" Version="10.0.1" />\n'
@@ -313,36 +512,93 @@ class ProjectTests(unittest.TestCase):
                       '    <PackageReference Include="Other" Version="2.0.0" />\n  </ItemGroup>', text)
         self.assertNotIn("ArtifactsLocalFeedExists", text)
 
+    def test_conditions_on_the_native_publish_are_kept(self):
+        native = "'$(PublishAot)' == 'true'"
+        smoke = ET.fromstring(f'''<Project>
+  <ItemGroup Condition="{native}"><PackageReference Include="NUnitLite" Version="5.1.0" /></ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="NUnit" Version="5.1.0" />
+    <PackageReference Include="Lib" Version="1.0.0" Condition="'$(TargetFramework)' == 'net10.0' and {native.replace(' ', '')}" />
+    <PackageReference Include="NUnit3TestAdapter" Version="6.3.0" Condition="{native.replace('==', '!=')}" />
+  </ItemGroup>
+</Project>''')
+        both = f"'$(TargetFramework)' == 'net10.0' and {native.replace(' ', '')}"
+        self.assertEqual(rs.package_references(smoke, "Demo", "1.2.3"),
+                         [(native, "NUnitLite", "5.1.0"), (None, "NUnit", "5.1.0"), (both, "Lib", "1.0.0"),
+                          (native.replace("==", "!="), "NUnit3TestAdapter", "6.3.0")])
+        self.assertIn(f'  <ItemGroup Condition="{native}">\n    <PackageReference Include="NUnitLite" Version="5.1.0" />\n  </ItemGroup>',
+                      rs.project(smoke, "Demo", "1.2.3", "net10.0", "NUnit"))
+
+    def test_a_condition_can_use_the_target_framework_in_any_way(self):
+        for condition in ("$(TargetFramework.StartsWith('net10'))", "'$(targetframework)' == 'net10.0'", "'$( TargetFramework )' == 'net10.0'",
+                          "$([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net11.0'))", "'$(PublishAot.ToLower())' == 'true'"):
+            with self.subTest(condition=condition):
+                smoke = ET.fromstring(f'<Project><ItemGroup Condition="{condition}"><PackageReference Include="Lib" Version="1.0.0" /></ItemGroup></Project>')
+                self.assertEqual(rs.package_references(smoke, "Demo", "1.2.3"), [(condition, "Lib", "1.0.0")])
+
     def test_group_and_item_framework_conditions_both_apply(self):
         net10 = "'$(TargetFramework)' == 'net10.0'"
         not11 = "'$(TargetFramework)' != 'net11.0'"
-        self.write("tests/Demo.TUnit.SmokeTest/Demo.TUnit.SmokeTest.csproj", f'''<Project>
+        smoke = ET.fromstring(f'''<Project>
   <ItemGroup Condition="{net10}"><PackageReference Include="Lib" Version="10.0.1" Condition="{not11}" /></ItemGroup>
 </Project>''')
-        csproj = os.path.join(self.root, "tests", "Demo.TUnit.SmokeTest", "Demo.TUnit.SmokeTest.csproj")
-        self.assertEqual(rs.package_references(csproj, "Demo", "1.2.3"), [(f"({net10}) and ({not11})", "Lib", "10.0.1")])
+        self.assertEqual(rs.package_references(smoke, "Demo", "1.2.3"), [(f"({net10}) and ({not11})", "Lib", "10.0.1")])
 
     def test_entities_in_values_are_quoted_again(self):
-        self.write("tests/Demo.TUnit.SmokeTest/Demo.TUnit.SmokeTest.csproj", '''<Project>
+        smoke = ET.fromstring('''<Project>
   <ItemGroup Condition="'$(TargetFramework)' == 'net10.0' and '$(X)' &lt; '2'">
     <PackageReference Include="A&amp;B" Version="[1.0,2.0)" />
   </ItemGroup>
 </Project>''')
-        csproj = os.path.join(self.root, "tests", "Demo.TUnit.SmokeTest", "Demo.TUnit.SmokeTest.csproj")
-        references = rs.package_references(csproj, "Demo", "1.2.3")
+        references = rs.package_references(smoke, "Demo", "1.2.3")
         self.assertEqual(references, [("'$(TargetFramework)' == 'net10.0' and '$(X)' < '2'", "A&B", "[1.0,2.0)")])
-        group = ET.fromstring(rs.project("net10.0", references)).find("ItemGroup[@Condition]")
+        group = ET.fromstring(rs.project(smoke, "Demo", "1.2.3", "net10.0", "TUnit")).find("ItemGroup[@Condition]")
         self.assertEqual(group.get("Condition"), "'$(TargetFramework)' == 'net10.0' and '$(X)' < '2'")
         self.assertEqual(group.find("PackageReference").attrib, {"Include": "A&B", "Version": "[1.0,2.0)"})
 
     def test_project_lists_frameworks_references_and_the_prelude(self):
-        text = rs.project("net10.0 net11.0", [(None, "TUnit", "1.83.0")])
+        smoke = ET.fromstring('<Project><ItemGroup><PackageReference Include="TUnit" Version="1.83.0" /></ItemGroup></Project>')
+        text = rs.project(smoke, "Demo", "1.2.3", "net10.0 net11.0", "TUnit")
+        self.assertTrue(text.startswith('<Project Sdk="Microsoft.NET.Sdk">\n'))
         self.assertIn("<Nullable>enable</Nullable>", text)
         self.assertIn("<WarningsAsErrors>$(WarningsAsErrors);nullable</WarningsAsErrors>", text)
         self.assertIn("<TargetFrameworks>net10.0;net11.0</TargetFrameworks>", text)
         self.assertIn('<PackageReference Include="TUnit" Version="1.83.0" />', text)
-        self.assertIn('<Compile Include="../ReadmeSamples.Prelude.cs" Condition="Exists(\'../ReadmeSamples.Prelude.cs\')"',
-                      text)
+        self.assertIn('    <Compile Include="*.g.cs" />\n    <Compile Include="./$(TargetFramework)/*.g.cs" />\n', text)
+        for name in ("ReadmeSamples.Prelude.cs", "ReadmeSamples.Prelude.TUnit.cs"):
+            self.assertIn(f"""<Compile Include="../../{name}" Condition="Exists('../../{name}')" />\n""", text)
+
+    def test_project_takes_what_makes_a_test_project_of_its_framework(self):
+        smoke = ET.fromstring('''<Project Sdk="MSTest.Sdk/4.5.3">
+  <PropertyGroup><AssemblyName>Smoke.Consumer</AssemblyName><OutputType>Exe</OutputType></PropertyGroup>
+  <PropertyGroup><EnableNUnitRunner>true</EnableNUnitRunner></PropertyGroup>
+  <PropertyGroup Condition="'$(PublishAot)' == 'true'"><EnableNUnitRunner>false</EnableNUnitRunner></PropertyGroup>
+  <PropertyGroup><OutputType Condition="'$(PublishAot)' == 'true'">Library</OutputType></PropertyGroup>
+</Project>''')
+        text = rs.project(smoke, "Demo", "1.2.3", "net10.0", "MSTest")
+        self.assertTrue(text.startswith('<Project Sdk="MSTest.Sdk/4.5.3">\n'))
+        self.assertIn("    <OutputType>Exe</OutputType>\n    <EnableNUnitRunner>true</EnableNUnitRunner>\n"
+                      "    <AssemblyName>ReadmeSamples</AssemblyName>\n", text)
+        self.assertEqual(text.count("OutputType"), 2)
+        self.assertEqual(text.count("EnableNUnitRunner"), 2)
+
+    def test_project_takes_the_sdk_in_every_form(self):
+        element = '  <Sdk Name="MSTest.Sdk" Version="4.5.3" />\n'
+        for project, expected in (
+            ("<Project><Sdk Name='MSTest.Sdk' Version='4.5.3' /></Project>", "<Project>\n" + element),
+            ("<Project Sdk='My.Sdk/1.0.0'><Sdk Name='MSTest.Sdk' Version='4.5.3' /></Project>", '<Project Sdk="My.Sdk/1.0.0">\n' + element),
+            ("<Project><Import Project='Sdk.props' /></Project>", '<Project Sdk="Microsoft.NET.Sdk">\n'),
+        ):
+            with self.subTest(project=project):
+                lines = rs.project(ET.fromstring(project), "Demo", "1.2.3", "net10.0", "MSTest").splitlines(keepends=True)
+                self.assertEqual("".join(lines[:1] + lines[2:lines.index("  <PropertyGroup>\n")]), expected)
+
+    def test_project_takes_no_import_of_an_sdk(self):
+        # Its condition can use any property of the smoke test project, which the generated one does not have.
+        for content in ("<Import Project='Sdk.props' Sdk='MSTest.Sdk' Version='4.5.3' />", "<ImportGroup><Import Project='Sdk.targets' Sdk='A' /></ImportGroup>",
+                        "<Import Project='Sdk.props' Sdk='Microsoft.NET.Sdk.Web' Condition='false' />"):
+            with self.subTest(content=content), self.assertRaisesRegex(ValueError, "^it imports an SDK"):
+                rs.project(ET.fromstring(f"<Project Sdk='Microsoft.NET.Sdk'>{content}</Project>"), "Demo", "1.2.3", "net10.0", "MSTest")
 
     def test_readmes_are_the_root_and_the_package_readmes(self):
         self.repository()
@@ -354,20 +610,69 @@ class ProjectTests(unittest.TestCase):
     def test_write_creates_the_project(self):
         self.repository()
         self.write("tests/.readme-samples/Stale.g.cs", "old")
-        self.assertEqual(rs.write(self.root, "Demo", "1.2.3", "net10.0"), (2, 1))
+        self.assertEqual(rs.write(self.root, "Demo", "1.2.3", {"TUnit": "net10.0"}), ({"TUnit": 2}, 1))
         output = os.path.join(self.root, "tests", ".readme-samples")
-        self.assertEqual(sorted(os.listdir(output)), ["NuGet.config", "Prelude.g.cs", "ReadmeSamples.csproj",
-                                                      "Sample001.g.cs", "Sample002.g.cs"])
-        with open(os.path.join(output, "Sample001.g.cs"), encoding="utf-8") as handle:
+        self.assertEqual(sorted(os.listdir(output)), ["NuGet.config", "TUnit"])
+        self.assertEqual(sorted(os.listdir(os.path.join(output, "TUnit"))), ["Prelude.g.cs", "ReadmeSamples.csproj", "net10.0"])
+        self.assertEqual(sorted(os.listdir(os.path.join(output, "TUnit", "net10.0"))), ["Sample001.g.cs", "Sample002.g.cs"])
+        with open(os.path.join(output, "TUnit", "net10.0", "Sample001.g.cs"), encoding="utf-8") as handle:
             source = os.path.abspath(os.path.join(self.root, "README.md")).replace(os.sep, "/")
             self.assertIn(f'#line 2 "{source}"', handle.read())
+
+    def test_every_target_framework_has_its_own_files(self):
+        self.repository()
+        self.write("README.md", "```csharp\n#if NET11_0_OR_GREATER\n[assembly: A]\nNew();\n#else\nOld();\n#endif\n```\n```csharp\n[assembly: A]\n```\n")
+        rs.write(self.root, "Demo", "1.2.3", {"TUnit": "net10.0 net11.0"})
+        found = []
+        for name in ("net10.0/Sample001", "net10.0/Sample002", "net11.0/Sample001", "net11.0/Sample002"):
+            with open(os.path.join(self.root, "tests", ".readme-samples", "TUnit", *f"{name}.g.cs".split("/")), encoding="utf-8") as handle:
+                lines = handle.read().split("\n")
+            found.append([line for line in ("[assembly: A]", "New();", "Old();") if line in lines])
+        self.assertEqual(found, [["Old();"], ["[assembly: A]"], ["[assembly: A]", "New();"], []])
+
+    def test_a_sample_that_names_test_frameworks_compiles_in_those_only(self):
+        self.repository()
+        for name in ("Demo.NUnit.SmokeTest", "Demo.Xunit.Aot.SmokeTest"):
+            self.smoke("<Project />", name)
+            self.write(f"tests/{name}/NuGet.config", "<configuration />")
+        self.write("README.md", "```csharp\nEvery();\n```\n```csharp nunit\nOne();\n```\n```cs Xunit.Aot title NUnit\nTwo();\n```\n"
+                                "```csharp Xunit\nUnknown();\n```\n```csharp NUnit no-compile\nx\n```\n")
+        tests = {"TUnit": "net10.0", "NUnit": "net11.0", "Xunit.Aot": "net10.0"}
+        self.assertEqual(rs.write(self.root, "Demo", "1.2.3", tests), ({"TUnit": 3, "NUnit": 5, "Xunit.Aot": 4}, 1))
+
+        def text_of(framework):
+            folder = os.path.join(self.root, "tests", ".readme-samples", framework)
+            text = ""
+            for path, _, file_names in os.walk(folder):
+                for file_name in file_names:
+                    with open(os.path.join(path, file_name), encoding="utf-8") as handle:
+                        text += handle.read()
+            return text
+
+        for framework, calls in (("TUnit", "Every Unknown"), ("NUnit", "Every One Two Unknown"), ("Xunit.Aot", "Every Two Unknown")):
+            text = text_of(framework)
+            for call in ("Every", "One", "Two", "Unknown"):
+                self.assertEqual(f"{call}();" in text, call in calls.split(), f"{call} in {framework}")
+        self.assertIn("<TargetFrameworks>net11.0</TargetFrameworks>", text_of("NUnit"))
+        self.assertIn("ReadmeSamples.Prelude.Xunit.Aot.cs", text_of("Xunit.Aot"))
+
+    def test_smoke_tests_reads_a_line_per_project(self):
+        self.assertEqual(rs.smoke_tests("Demo", "Demo.TUnit.SmokeTest net10.0 net11.0\nDemo.Xunit.Aot.SmokeTest net11.0\n"),
+                         {"TUnit": "net10.0 net11.0", "Xunit.Aot": "net11.0"})
+
+    def test_smoke_tests_rejects_anything_else(self):
+        for projects in ("", "net10.0;net11.0", "Demo.TUnit.SmokeTest", "Demo.SmokeTest net10.0", "Other.TUnit.SmokeTest net10.0",
+                         "Demo.TUnit.Tests net10.0"):
+            with self.subTest(projects), self.assertRaises(ValueError):
+                rs.smoke_tests("Demo", projects)
 
     def test_main_prints_the_counts(self):
         self.repository()
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            self.assertEqual(rs.main(["readme_samples.py", "Demo", "1.2.3", "net10.0", self.root]), 0)
-        self.assertIn("2 README sample(s) written", out.getvalue())
+            self.assertEqual(rs.main(["readme_samples.py", "Demo", "1.2.3", self.SMOKE, self.root]), 0)
+        self.assertIn("README samples written to ", out.getvalue())
+        self.assertIn(": 2 for TUnit; ", out.getvalue())
         self.assertIn("1 block(s) marked no-compile", out.getvalue())
 
     def test_main_defaults_to_the_current_directory(self):
@@ -376,7 +681,7 @@ class ProjectTests(unittest.TestCase):
         os.chdir(self.root)
         try:
             with contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(rs.main(["readme_samples.py", "Demo", "1.2.3", "net10.0"]), 0)
+                self.assertEqual(rs.main(["readme_samples.py", "Demo", "1.2.3", self.SMOKE]), 0)
         finally:
             os.chdir(cwd)
 
@@ -386,16 +691,26 @@ class ProjectTests(unittest.TestCase):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             # A distinct code, which the workflow fails on in report mode as well as in enforce mode.
-            self.assertEqual(rs.main(["readme_samples.py", "Demo", "1.2.3", "net10.0", self.root]), 3)
+            self.assertEqual(rs.main(["readme_samples.py", "Demo", "1.2.3", self.SMOKE, self.root]), 3)
         self.assertTrue(out.getvalue().startswith("FAIL src/Demo/README.md:3: this code block is never closed"))
+
+    def test_main_names_the_smoke_test_project_that_imports_an_sdk(self):
+        self.repository()
+        name = "Demo.TUnit.SmokeTest"
+        self.write(f"tests/{name}/{name}.csproj", '<Project><Import Project="Sdk.props" Sdk="A" /></Project>')
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(rs.main(["readme_samples.py", "Demo", "1.2.3", self.SMOKE, self.root]), 2)
+        self.assertIn(f"readme_samples.py: tests/{name}/{name}.csproj: it imports an SDK", out.getvalue())
 
     def test_main_with_wrong_arguments_prints_usage(self):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(rs.main(["readme_samples.py", "Demo"]), 2)
+            self.assertEqual(rs.main(["readme_samples.py", "Demo", "1.2.3", "net10.0", self.root]), 2)
 
     def test_runs_as_a_program(self):
         self.repository()
-        with mock.patch.object(sys, "argv", ["readme_samples.py", "Demo", "1.2.3", "net10.0", self.root]), \
+        with mock.patch.object(sys, "argv", ["readme_samples.py", "Demo", "1.2.3", self.SMOKE, self.root]), \
                 contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as raised:
             runpy.run_path(rs.__file__, run_name="__main__")
         self.assertEqual(raised.exception.code, 0)

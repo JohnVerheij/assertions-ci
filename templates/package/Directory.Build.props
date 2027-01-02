@@ -64,7 +64,7 @@
     <EmbedUntrackedSources>true</EmbedUntrackedSources>
 
     <!-- Repository metadata (inherited by all projects) -->
-    <RepositoryUrl>https://github.com/JohnVerheij/{{Package}}.TUnit</RepositoryUrl>
+    <RepositoryUrl>https://github.com/JohnVerheij/{{repository}}</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
   </PropertyGroup>

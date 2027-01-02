@@ -21,10 +21,10 @@ release build and on any build whose CHANGELOG.md has a heading for the version,
 release pull request; on other builds it is a notice. A package version that is already on nuget.org, after its release
 or as one package of a partly published release, is compared with itself as published, so a dependency update since
 then is a notice. A notice names the entry the next release needs, so the update still merges, and that entry under
-[Unreleased] answers it. The adapter's dependency on its own core package (same version, lockstep) is not checked.
+[Unreleased] answers it. A dependency on another package of the same build (same version, lockstep), as an adapter has on its core
+package, is not checked.
 
 Environment:
-  PACKAGE         package name without the .TUnit suffix, for example LogAssertions
   RELEASE         'true' on a release build, otherwise 'false'
   FLAT_CONTAINER  optional, the flat container base URL (default https://api.nuget.org/v3-flatcontainer/)
 Usage: dependency_minimums.py <artifacts-dir> <CHANGELOG.md>
@@ -433,11 +433,10 @@ def main(argv: list[str], env: dict[str, str], fetch: Fetch = http_fetch, fetch_
         print(f"::error::RELEASE must be 'true' or 'false', got {escape(repr(release_text))}")
         return 1
     release = release_text == "true"
-    package = env.get("PACKAGE", "").strip()
     flat_container = env.get("FLAT_CONTAINER", "").strip() or DEFAULT_FLAT_CONTAINER
     paths = sorted(glob.glob(os.path.join(artifacts, "*.nupkg")))
-    if not package or not paths:
-        print(f"::error::PACKAGE is required and {escape(artifacts)} must hold the packed .nupkg files")
+    if not paths:
+        print(f"::error::{escape(artifacts)} must hold the packed .nupkg files")
         return 1
     try:
         with open(changelog_path, encoding="utf-8") as handle:
@@ -455,7 +454,8 @@ def main(argv: list[str], env: dict[str, str], fetch: Fetch = http_fetch, fetch_
         print(f"::error::The packed packages differ in version ({escape(listed)}); they release in lockstep")
         return 1
     try:
-        comparisons = [compare(nuspec, {package}, fetch, fetch_text, flat_container) for nuspec in packed]
+        own = {nuspec.id for nuspec in packed}
+        comparisons = [compare(nuspec, own, fetch, fetch_text, flat_container) for nuspec in packed]
     except (OSError, ValueError, ET.ParseError, http.client.HTTPException) as error:
         level = "error" if release else "warning"
         print(f"::{level}::Could not compare the dependency minimums: {escape(str(error))}")
