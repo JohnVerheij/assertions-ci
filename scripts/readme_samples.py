@@ -30,7 +30,8 @@ The conventions:
   a using that only this attribute misses shows in the first of those samples only. Comments and spaces do not count,
   but the same text is another attribute when a name in it is another using alias, or a type that only one of the
   samples declares. A global using holds for all samples, unless it names what its own sample declares, and an alias
-  that is a global one of another sample is left out. An alias with another target than that one goes into the namespace;
+  that is a global one of another sample is left out. An alias with another target than that one goes into the namespace,
+  and the assembly attributes, which stand above it, get that alias by another name;
 - at the top of the file, a type or a namespace that the sample or the prelude declares gets its full name, as the sample
   compiles in a namespace of its own (csharp_names.py). A package can have the namespace too, so such a using directive
   names both, and Namespaces.cs declares it for when no package does;
@@ -337,13 +338,13 @@ def _declared(parts: list[Part]) -> csharp_names.Declared:
 
 class Assembly:
     """What the samples of a project have in common, as they are one assembly: the assembly attributes so far, the global using
-    aliases, each with the number of the first sample that has it (0 for a prelude), the types of the preludes, and the
-    namespaces of samples that a using directive names."""
+    aliases, each with its target and the number of the first sample that has one with its name (0 for a prelude), the types of
+    the preludes, and the namespaces of samples that a using directive names."""
 
     def __init__(self, samples: Iterable[Sample] = (), preludes: Iterable[Sample] = ()):
         self.attributes: set[tuple] = set()
         self.namespaces: set[str] = set()
-        self.aliases: dict[tuple[str, str], int] = {}
+        self.aliases: dict[str, tuple[str, int]] = {}
         preludes = list(preludes)
         self.prelude = _declared([part for prelude in preludes for part in parts_of(prelude)[1]]).under("ReadmeSamples")
         for number, sample in [*((0, prelude) for prelude in preludes), *enumerate(samples, 1)]:
@@ -352,11 +353,13 @@ class Assembly:
             for directive in leading:
                 # A prelude compiles as it is, so all of its aliases are global ones.
                 if directive.alias and (directive.holds_for_all(declared) or directive.is_global and number == 0):
-                    self.aliases.setdefault(directive.same_alias([(self.prelude, "ReadmeSamples")]), number)
+                    name, target = directive.same_alias([(self.prelude, "ReadmeSamples")])
+                    self.aliases.setdefault(name, (target, number))
 
-    def has_alias(self, name: str, number: int) -> bool:
-        """Whether a prelude or another sample than this one has a global alias with a name."""
-        return any(alias == name and other != number for (alias, _), other in self.aliases.items())
+    def alias_of_another(self, name: str, number: int) -> 'str | None':
+        """The target of the global alias with a name, when it is one of a prelude or of another sample than this one."""
+        target, owner = self.aliases.get(name, (None, number))
+        return None if owner == number else target
 
     def namespaces_file(self) -> str:
         """A file that declares these namespaces, as the using directive can only name a namespace that exists."""
@@ -364,32 +367,26 @@ class Assembly:
                         *(f"namespace {name} {{ }}\n" for name in sorted(self.namespaces))])
 
 
-def _attribute_code(parts: list[Part]) -> str:
-    """The code of the assembly attributes, also the code in their interpolated strings."""
-    return csharp_text.masked("\n".join(line for part in parts if part.kind == "assembly" for line in part.lines), holes=True)
-
-
-def _names_alias(code: str, alias: str) -> bool:
-    """Whether the code of attributes can name an alias: an attribute has its name without Attribute too."""
-    return not {alias, alias.removesuffix("Attribute")}.isdisjoint(re.findall(r"\w+", code))
-
-
-def _with_attributes(leading: 'list[csharp_names.Leading]', parts: list[Part], scopes: 'list[tuple[csharp_names.Declared, str]]',
-                     assembly: Assembly) -> list[Part]:
+def _with_attributes(number: int, leading: 'list[csharp_names.Leading]', parts: list[Part],
+                     scopes: 'list[tuple[csharp_names.Declared, str]]', assembly: Assembly) -> list[Part]:
     """The parts with full names in the assembly attributes, and without the attributes that an earlier sample has. The same
-    text is another attribute when a name in it is another alias, or a type that only one of the samples declares."""
-    aliases = [*assembly.aliases, *(directive.same_alias(scopes) for directive in leading if directive.alias)]
+    text is another attribute when a name in it is another alias, or a type that only one of the samples declares. An alias of
+    the sample goes by its name for attributes when another sample has a global one with its name."""
+    own_aliases = dict(directive.same_alias(scopes) for directive in leading if directive.alias)
+    aliases = {name: target for name, (target, _) in assembly.aliases.items()} | own_aliases
+    renamed = [name for name, target in own_aliases.items() if assembly.alias_of_another(name, number) not in (None, target)]
     kept, own = [], set()
     for part in parts:
         if part.kind == "assembly":
-            code = csharp_text.masked("\n".join(part.lines), directives=False)
-            names = csharp_names.declared_names(csharp_text.masked("\n".join(part.lines), directives=False, holes=True), scopes)
+            text = "\n".join(part.lines)
+            code = csharp_text.masked(text, directives=False, holes=True)
             lines = [line for line, without in zip(part.lines, _codes(part.lines)) if not DIRECTIVE_RE.match(without)]
-            own.add(attribute := (_attribute_text(lines), names,
-                                  frozenset(alias for alias in aliases if _names_alias(code, alias[0]))))
+            own.add(attribute := (_attribute_text(lines), csharp_names.declared_names(code, scopes),
+                                  frozenset(alias for alias in aliases.items() if csharp_names.alias_places(code, alias[0]))))
             if attribute in assembly.attributes:
                 continue
-            part.lines = csharp_names.full_names("\n".join(part.lines), code, scopes).split("\n")
+            text = csharp_names.with_prefix(text, code, renamed, WRAPPER)
+            part.lines = csharp_names.full_names(text, csharp_text.masked(text, directives=False), scopes).split("\n")
         kept.append(part)
     assembly.attributes |= own
     return kept
@@ -410,20 +407,23 @@ def _top(sample: Sample, number: int, leading: 'list[csharp_names.Leading]', par
          scopes: 'list[tuple[csharp_names.Declared, str]]', assembly: Assembly) -> 'tuple[list[str], list[str]]':
     """The directives for the top of the file, with full names for what the sample declares, and the ones for the top of its
     namespace. An alias that is a global one of another sample is left out. When the other one has another target, the alias goes
-    into the namespace, where it comes first, unless an assembly attribute needs it. A global using that is for this sample only
-    comes last, as C# wants the global ones first."""
-    attributes = _attribute_code(parts)
+    into the namespace, where it comes first, and stands at the top by another name for the assembly attributes. That one and a
+    global using that is for this sample only come last, as C# wants the global ones first."""
     first, last, inside = [], [], []
     for directive in leading:
-        alias = directive.same_alias(scopes)
-        if directive.alias and assembly.aliases.get(alias, number) != number:
+        name, target = directive.same_alias(scopes)
+        other = assembly.alias_of_another(name, number)
+        if other == target:
             continue
         text, namespace = directive.with_full_names(scopes)
         assembly.namespaces.update([namespace] if namespace else [])
-        if directive.holds_for_all(scopes[0][0]):
-            first += [_line(sample, directive.line), text]
-        elif directive.alias and assembly.has_alias(alias[0], number) and not _names_alias(attributes, alias[0]):
+        if other:
+            text = text.removeprefix("global ")
             inside += _moved(sample, leading, directive, text)
+            if any(part.kind == "assembly" for part in parts):
+                last += _moved(sample, leading, directive, directive.with_prefix(text, WRAPPER))
+        elif directive.holds_for_all(scopes[0][0]):
+            first += [_line(sample, directive.line), text]
         elif directive.is_global:
             last += _moved(sample, leading, directive, text)
         else:
@@ -454,7 +454,7 @@ def render(sample: Sample, number: int, assembly: 'Assembly | None' = None) -> s
     namespace = f"ReadmeSamples.Sample{number:03}"
     leading, parts = parts_of(sample)
     scopes = [(_declared(parts), namespace), (assembly.prelude, "ReadmeSamples")]
-    parts = _with_attributes(leading, parts, scopes, assembly)
+    parts = _with_attributes(number, leading, parts, scopes, assembly)
     kinds = {kind: [line for part in parts if part.kind == kind for line in _emit(sample, part)]
              for kind in ("assembly", "type", "member", "statements")}
     top, usings = _top(sample, number, leading, parts, scopes, assembly)

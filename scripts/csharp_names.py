@@ -138,6 +138,10 @@ class Leading(NamedTuple):
         target = self.text[slice(*self.target or (0, 0))]
         return plain(self.alias or ""), re.sub(r"\bglobal::", "", plain(full_names(target, target, scopes, namespaces=True)))
 
+    def with_prefix(self, text: str, prefix: str) -> str:
+        """A text of this using alias, such as the one with full names, with a prefix for the name of the alias."""
+        return re.sub(r"(\busing\s+(?:unsafe\s+)?@?)", rf"\1{prefix}", text)
+
     def holds_for_all(self, declared: Declared) -> bool:
         """Whether it is a global using directive for every sample. One that names what its own sample declares is not: another
         sample with the same text has a type of its own for it."""
@@ -186,6 +190,11 @@ def _is_label(before: str, after: str) -> bool:
     return after.startswith(("=", ":")) or before.endswith((">", "]", "?", ")", "*")) or bool(word) and word.group() not in BEFORE_TYPE
 
 
+def _is_attribute(before: str) -> bool:
+    """Whether the name after a piece of code is the one of an attribute, and not one in its arguments."""
+    return before.endswith((":", ",")) and [before.count(open_) - before.count(close) for open_, close in ("[]", "()", "<>")] == [1, 0, 0]
+
+
 def _names(code: str) -> 'Iterator[tuple[re.Match, list[str], int]]':
     """The names in a type or in attributes that can be the one of a type: where each one stands, the names that it can have, and
     its number of type arguments. An attribute goes by its name without Attribute too. A class with just that name does not
@@ -198,7 +207,7 @@ def _names(code: str) -> 'Iterator[tuple[re.Match, list[str], int]]':
         if "." not in name and _is_label(before, after.lstrip()):
             continue
         names = [name]
-        if before.endswith((":", ",")) and [before.count(open_) - before.count(close) for open_, close in ("[]", "()", "<>")] == [1, 0, 0]:
+        if _is_attribute(before):
             names = [f"{name}Attribute", *([name] if "." in name or name.endswith("Attribute") else [])]
         yield match, names, arity(after)
 
@@ -220,3 +229,26 @@ def declared_names(code: str, scopes: 'list[tuple[Declared, str]]') -> 'frozense
     """The names in attributes that can be the one of a type in a scope, also where a using directive tells its namespace."""
     return frozenset(name for _, names, arguments in _names(code) for name in names
                      if any(declared.has_type(name, arguments) or declared.has_short_name(name, arguments) for declared, _ in scopes))
+
+
+def alias_places(code: str, alias: str) -> 'set[int]':
+    """Where the code of attributes names a using alias: the index of each of those names, behind its @. An attribute goes by its
+    name without Attribute too, unless it has an @."""
+    places = set()
+    for match in NAME_RE.finditer(code):
+        first, dot, _ = match.group("name").partition(".")
+        first, before, after = first.rstrip(), code[:match.start()].rstrip(), code[match.end():].lstrip()
+        # In A.B and A::B, the alias can be A.
+        alone = not dot and not after.startswith("::")
+        if match.group("root") or first in KEYWORDS or alone and _is_label(before, after):
+            continue
+        if alias == plain(first) or alone and alias == f"{first}Attribute" and _is_attribute(before):
+            places.add(match.start("name") + first.startswith("@"))
+    return places
+
+
+def with_prefix(text: str, code: str, aliases: Iterable[str], prefix: str) -> str:
+    """The text of attributes with a prefix for the names of these using aliases."""
+    for place in sorted(set().union(*(alias_places(code, alias) for alias in aliases)), reverse=True):
+        text = text[:place] + prefix + text[place:]
+    return text

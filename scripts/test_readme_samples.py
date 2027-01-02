@@ -411,6 +411,9 @@ class RenderTests(unittest.TestCase):
 
     def test_an_alias_that_an_assembly_attribute_does_not_use_does_not_count(self):
         self.assertEqual(self.has_attribute(("using B = X.One;",), ("using B = X.Two;",), ("using X;",), ("using X; // or using A = Y;",)), [True, False, False, False])
+        # The name of a property is no alias.
+        texts = _render(("[assembly: B(A = 1)]",), ("using A = X.One;", "[assembly: B(A = 1)]"))
+        self.assertEqual(["[assembly: B(A = 1)]" in text for text in texts], [True, False])
 
     def test_a_repeated_assembly_attribute_stays_in_a_sample_without_its_type(self):
         # The type is missing there, and the compiler has to say so. Samples that all declare it are one file shown twice.
@@ -524,11 +527,40 @@ class RenderTests(unittest.TestCase):
         self.assertIn(start.format(3, "global::ReadmeSamples.Sample003.T"), texts[2])
         self.assertIn('#line 11 "README.md"\nnamespace ReadmeSamples.Sample005.My;\n#line 10 "README.md"\nusing A = X.Two;\n#line default\n'
                       '#line 11 "README.md"\n              class V { }\nclass W { }\n', texts[4])
-        # An attribute of the assembly stands above the namespace, so the compiler reports the two meanings of the name.
-        self.assertLess(texts[5].index("using A = X.Two;"), texts[5].index("[assembly: A]"))
+        self.assertIn(start.format(6, "X.Two"), texts[5])
         self.assertIn(start.format(7, "X.C").replace(" A ", " C "), texts[6])
         for text in (texts[3], texts[7]):
             self.assertEqual(_usings(text), [])
+
+    def test_an_assembly_attribute_has_such_an_alias_by_another_name(self):
+        for (using, attribute), (using_then, attribute_then) in (
+            (("using A = X.Two;", "[assembly: A]"), ("using __ReadmeSampleA = X.Two;", "[assembly: __ReadmeSampleA]")),
+            (("global using A = T;", "[assembly: B(A = 1, C = A.D)] class T { }"),
+             ("using __ReadmeSampleA = global::ReadmeSamples.Sample001.T;", "[assembly: B(A = 1, C = __ReadmeSampleA.D)]")),
+            (("using unsafe @A = int*;", '[assembly: B($"{nameof(@A)} A")]'), ("using unsafe @__ReadmeSampleA = int*;", '[assembly: B($"{nameof(@__ReadmeSampleA)} A")]')),
+            (("using AAttribute = X.Two;", "[assembly: A, B(typeof(A))]"), ("using __ReadmeSampleAAttribute = X.Two;", "[assembly: __ReadmeSampleA, B(typeof(A))]")),
+        ):
+            for others in (("global using A = X.One; global using AAttribute = X.One;",), ()), ((), ("global using A = X.One; global using AAttribute = X.One;",)):
+                with self.subTest(using=using, others=others):
+                    text = _render((using, attribute), others[0] or ("Run();",), prelude=others[1])[0]
+                    top, inside = text.split("\nnamespace ")
+                    self.assertEqual([line for line in _usings(top) if not line.startswith("using global::")], [using_then])
+                    self.assertEqual(_usings(inside), [using.removeprefix("global ").replace(" T;", " global::ReadmeSamples.Sample001.T;")])
+                    self.assertIn(f"\n{attribute_then}\n", top)
+
+    def test_an_assembly_attribute_with_the_same_alias_as_a_global_one_keeps_it(self):
+        text = _render(("global using A = X.One;",), ("using A = X.One;", "[assembly: A]"))[1]
+        self.assertIn("\n[assembly: A]\n", text)
+        self.assertEqual(_usings(text), [])
+
+    def test_the_other_name_of_an_alias_comes_after_the_global_usings(self):
+        text = _render(("global using A = X.One;",), ("global using A = X.Two;", "global using Y;", "[assembly: A]"))[1]
+        self.assertEqual(_usings(text), ["global using Y;", "using __ReadmeSampleA = X.Two;", "using A = X.Two;"])
+
+    def test_an_alias_of_an_earlier_attribute_is_the_same_one_by_another_name(self):
+        # The first and the last one are X.Two, the second is X.One.
+        texts = _render(("using A = X.Two;", "[assembly: A]"), ("global using A = X.One;", "[assembly: A]"), ("using A = X.Two;", "[assembly: A]"))
+        self.assertEqual([[line for line in text.split("\n") if "assembly:" in line] for text in texts], [["[assembly: __ReadmeSampleA]"], ["[assembly: A]"], []])
 
     def test_an_alias_that_no_other_sample_has_as_a_global_one_stays_at_the_top(self):
         for samples in (
@@ -536,7 +568,6 @@ class RenderTests(unittest.TestCase):
             (("using A = X.One;",), ("using A = X.Two;",)),
             # The compiler reports this, as it would in the project of a consumer.
             (("Run();",), ("global using A = X.One;", "using A = X.Two;")),
-            (("global using A = X.One;",), ("using A = X.Two;", '[assembly: B($"{A.C}")]')),
             (("Run();",), ("using D = X.Other;",)),
         ):
             with self.subTest(samples=samples):
@@ -551,7 +582,7 @@ class RenderTests(unittest.TestCase):
         alias = "using A = X.One;"
         texts = _render((alias, "global using Y;"), (f"global {alias}", "global using Y;"), ("global  using  A =X.One; // again", "using Z;"), ("global using A = X.Two;",),
                         (f"global {alias} global using B = X.B;",), prelude=("global using C = X.C;",))
-        self.assertEqual([_usings(text) for text in texts], [["global using Y;"], [f"global {alias}", "global using Y;"], ["using Z;"], ["global using A = X.Two;"],
+        self.assertEqual([_usings(text) for text in texts], [["global using Y;"], [f"global {alias}", "global using Y;"], ["using Z;"], ["using A = X.Two;"],
                                                              ["global using B = X.B;"]])
         self.assertEqual(_usings(_render(("using C = X.C;", "using Z;"), prelude=("global using C = X.C;",))[0]), ["using Z;"])
         self.assertEqual(_usings(_render((alias,), (alias,))[1]), [alias])

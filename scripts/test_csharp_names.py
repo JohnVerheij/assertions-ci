@@ -112,6 +112,11 @@ class LeadingTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(_leading(text)[0][0].same_alias(scopes), ("A", target))
 
+    def test_an_alias_with_a_prefix(self):
+        for text, expected in (("using A = B.A;", "using _A = B.A;"), ("using  @A=A;", "using  @_A=A;"), ("using unsafe A = A*;", "using unsafe _A = A*;")):
+            with self.subTest(text=text):
+                self.assertEqual(_leading(text)[0][0].with_prefix(text, "_"), expected)
+
     def test_a_directive_with_full_names(self):
         scopes = _scopes("namespace My.@event { class T { } } class H { }", "namespace My { } class H { } class P { }")
         for text, expected in (
@@ -184,6 +189,26 @@ class FullNamesTests(unittest.TestCase):
         text = "[assembly: A(typeof(T), typeof(My.B), typeof(B), typeof(C), C = X.T), Retry]"
         scopes = _scopes("class T { } namespace My { class B { } class RetryAttribute { } } class Retry { } class A { }", "class C<X> { }")
         self.assertEqual(names.declared_names(text, scopes), {"T", "My.B", "B", "RetryAttribute"})
+
+    def test_the_places_of_an_alias_in_attributes(self):
+        for code, expected in (
+            ("[assembly: A]", "[assembly: _A]"),
+            ("[assembly: @A, B, A()]", "[assembly: @_A, B, _A()]"),
+            ("[assembly: A.B(A.C, typeof(A<A>), (A)1, new A[1])]", "[assembly: _A.B(_A.C, typeof(_A<_A>), (_A)1, new _A[1])]"),
+            ("[assembly: A . B, A::B, A :: B]", "[assembly: _A . B, _A::B, _A :: B]"),
+            ("[module: B(A = 1, A: 2, X.A, X::A, global::A, global::A.B)]", None),
+            ("[assembly: AX, XA, AAttribute]", None),
+            # The name of the alias CAttribute is C for an attribute only.
+            ("[assembly: C, CAttribute, C(typeof(C), typeof(CAttribute))]", "[assembly: _C, _CAttribute, _C(typeof(C), typeof(_CAttribute))]"),
+            ("[assembly: @C, C.D, C::D]", None),
+            # A keyword is no name, also when an alias has the same one with an @.
+            ("[assembly: B(int.X, int . X, @int . X)]", "[assembly: B(int.X, int . X, @_int . X)]"),
+        ):
+            with self.subTest(code=code):
+                self.assertEqual(names.with_prefix(code, code, ["A", "CAttribute", "int"], "_"), expected or code)
+        # Two aliases in one place: the compiler reports the attribute.
+        self.assertEqual(names.with_prefix("[assembly: A]", "[assembly: A]", ["A", "AAttribute"], "_"), "[assembly: _A]")
+        self.assertEqual(names.with_prefix("[assembly: A]", "[assembly: A]", [], "_"), "[assembly: A]")
 
 
 if __name__ == "__main__":

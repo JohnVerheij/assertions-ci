@@ -327,9 +327,8 @@ The conventions:
   has to be in each sample with that attribute. An attribute that the assembly can have once needs the same values in
   every sample.
 - A `global using` holds for all samples of a test framework, as they are one assembly, unless it names something that
-  its own sample declares. Another sample can repeat it, and a `using` alias can have the same name and another target,
-  unless an assembly attribute in its sample uses it. A `using` of a namespace that only another sample declares is no
-  error either, but its types are not there.
+  its own sample declares. Another sample can repeat it, and can have a `using` alias with the same name and another
+  target. A `using` of a namespace that only another sample declares is no error either, but its types are not there.
 - `tests/ReadmeSamples.Prelude.cs` declares what the samples use without declaring it: global usings, types in
   namespace `ReadmeSamples`, and fields or helpers of `public partial class Prelude` there, from which every wrapping
   class derives. A field `protected FakeLogCollector collector = new();` serves every sample that uses `collector`.
