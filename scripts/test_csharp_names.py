@@ -27,7 +27,8 @@ class DeclaredTests(unittest.TestCase):
     def test_every_kind_of_type(self):
         for code in ("class T { }", "public sealed class T<X> : B where X : class, new() { }", "struct T;", "interface T { }", "enum T { A }", "record T(int A);",
                      "record class T;", "readonly record struct T(int A);", "union T(A, B);", "class @T { }", "[A(1)] class T { }", "class\nT { }",
-                     "delegate void T();", "delegate (int A, int B) T<X>((int, int) a) where X : new();", "delegate List<int> @T(int a = 3);",
+                     "delegate void T();", "delegate (int A, int B) T<X>((int, int) a) where X : new();", "delegate void T<X, Y>(int where) where X : class where Y : X;",
+                     "delegate (int A, int where) T(int where);", "delegate where T(where a);", "delegate List<int> @T(int a = 3);",
                      "class T<X> where X : struct where Y : class { }"):
             with self.subTest(code=code):
                 self.assertEqual((set(_declared(code).types), _declared(code).namespaces), ({"T"}, set()))
@@ -104,8 +105,12 @@ class LeadingTests(unittest.TestCase):
         self.assertEqual(len(_leading("using static X; " * 2000 + "var x = 1;")[0]), 2000)
 
     def test_the_same_alias(self):
-        same = [_leading(text)[0][0].same_alias() for text in ("using @A = X . @Y<int>;", "global using A=X.Y<\nint>;", "using A = X.Z;")]
-        self.assertEqual(same, [("A", "X.Y<int>"), ("A", "X.Y<int>"), ("A", "X.Z")])
+        scopes = _scopes("class T { }", "class P { } class T { }")
+        for text, target in (("using @A = X . @Y<int>;", "X.Y<int>"), ("global using A=X.Y<\nint>;", "X.Y<int>"), ("using A = X.Z;", "X.Z"),
+                             ("using A = global :: X.Y<global::Z>;", "X.Y<Z>"), ("using A = T;", "S1.T"), ("using A = S1.T;", "S1.T"), ("using A = P;", "S2.P"),
+                             ("using A = myglobal::X;", "myglobal::X")):
+            with self.subTest(text=text):
+                self.assertEqual(_leading(text)[0][0].same_alias(scopes), ("A", target))
 
     def test_a_directive_with_full_names(self):
         scopes = _scopes("namespace My.@event { class T { } } class H { }", "namespace My { } class H { } class P { }")
@@ -139,6 +144,15 @@ class FullNamesTests(unittest.TestCase):
         ):
             with self.subTest(text=text):
                 self.assertEqual(_full(text, "class T { } namespace My { class T { } }"), expected)
+
+    def test_a_keyword_is_a_name_with_an_at_sign_only(self):
+        declarations = "class @int { class C { } } class @new { } class @typeof { }"
+        for text, expected in (
+            ("int", "int"), ("@int", "global::S1.@int"), ("List<int, @int>", "List<int, global::S1.@int>"), ("int.C", "int.C"), ("@int.C", "global::S1.@int.C"),
+            ("new()", "new()"), ("typeof(@new)", "typeof(global::S1.@new)"), ("(@new @int, int @new)", "(global::S1.@new @int, int @new)"),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(_full(text, declarations), expected)
 
     def test_an_attribute_goes_by_its_name_without_attribute(self):
         code = "class RetryAttribute { } namespace My { class LimitAttribute<T> { } class Plain { } } namespace Parallelize { } class Category { }"

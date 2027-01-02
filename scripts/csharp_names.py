@@ -22,9 +22,18 @@ LEADING_RE = re.compile(rf"\s*(?:(?P<directive>#[^\n]*)|{USING})")
 DECLARATION_RE = re.compile(
     rf"[{{}};]|(?<![\w@.])(?:namespace\s+(?P<namespace>{WORD}(?:\s*\.\s*{WORD})*)|delegate\b(?!\s*\*)(?P<delegate>[^{{}};]*);"
     rf"|(?:class|struct|interface|enum|union|record)\s+(?!(?:class|struct|where)\b)(?P<type>{WORD}))")
+# A constraint of a delegate: a parameter can have the name `where` too.
+CONSTRAINT_RE = re.compile(rf"\bwhere\s+{WORD}\s*:")
 DELEGATE_NAME_RE = re.compile(rf"({WORD})\s*(?:<[^<>]*>\s*)?$")
 # The words that can stand before a type. After any other word, a name is the one of a part of a tuple.
 BEFORE_TYPE = ("new", "ref", "in", "out", "readonly")
+# The keywords of C#: a name only with an @ in front.
+KEYWORDS = frozenset(
+    """abstract as base bool break byte case catch char checked class const continue decimal default delegate do double else enum
+    event explicit extern false finally fixed float for foreach goto if implicit in int interface internal is lock long namespace
+    new null object operator out override params private protected public readonly ref return sbyte sealed short sizeof stackalloc
+    static string struct switch this throw true try typeof uint ulong unchecked unsafe ushort using virtual void volatile
+    while""".split())
 
 
 def plain(name: str) -> str:
@@ -103,7 +112,7 @@ class Declared:
 def _delegate(code: str) -> 'tuple[str, int]':
     """The name in a declaration of a delegate and its number of type parameters: they stand before the last brackets, without
     the constraints behind those."""
-    head = re.split(r"\bwhere\b", code)[0].rstrip()
+    head = CONSTRAINT_RE.split(code)[0].rstrip()
     depth = 0
     for index in range(len(head) - 1, -1, -1) if head.endswith(")") else ():
         depth += {")": 1, "(": -1}.get(head[index], 0)
@@ -123,9 +132,11 @@ class Leading(NamedTuple):
     is_global: bool = False
     is_static: bool = False
 
-    def same_alias(self) -> 'tuple[str, str]':
-        """What a using alias has in common with the same one in another sample."""
-        return plain(self.alias or ""), plain(self.text[slice(*self.target or (0, 0))])
+    def same_alias(self, scopes: 'list[tuple[Declared, str]]') -> 'tuple[str, str]':
+        """What a using alias has in common with the same one in another sample: its name, and its target with full names. At the
+        top of a file, a name without global:: means the same as one with it."""
+        target = self.text[slice(*self.target or (0, 0))]
+        return plain(self.alias or ""), re.sub(r"\bglobal::", "", plain(full_names(target, target, scopes, namespaces=True)))
 
     def holds_for_all(self, declared: Declared) -> bool:
         """Whether it is a global using directive for every sample. One that names what its own sample declares is not: another
@@ -171,7 +182,7 @@ def leading(text: str, code: str) -> 'tuple[list[Leading], int]':
 def _is_label(before: str, after: str) -> bool:
     """Whether a name between two pieces of code only labels something: an argument or a property, as in (A: 1, B = 2), or a
     part of a tuple, as in (int A, int B)."""
-    word = re.search(r"\w+$", before)
+    word = re.search(r"@?\w+$", before)
     return after.startswith(("=", ":")) or before.endswith((">", "]", "?", ")", "*")) or bool(word) and word.group() not in BEFORE_TYPE
 
 
@@ -180,6 +191,8 @@ def _names(code: str) -> 'Iterator[tuple[re.Match, list[str], int]]':
     its number of type arguments. An attribute goes by its name without Attribute too. A class with just that name does not
     count then, as in [Category(Category.Slow)]: it can be one that is no attribute."""
     for match in NAME_RE.finditer(code):
+        if match.group("name").partition(".")[0].strip() in KEYWORDS:
+            continue
         name = plain(match.group("name"))
         before, after = code[:match.start()].rstrip(), code[match.end():]
         if "." not in name and _is_label(before, after.lstrip()):

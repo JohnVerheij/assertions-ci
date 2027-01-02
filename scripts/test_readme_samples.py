@@ -187,7 +187,12 @@ class PartsTests(unittest.TestCase):
             with self.subTest(line=line):
                 lines = ["public X P { get; }", line]
                 self.assertEqual(_kinds(*lines, "Run();")[1], [("member", 0, [*lines, *(["Run();"] if line == "switch" else [])]), *([("statements", 2, ["Run();"])] if line != "switch" else [])])
+        self.assertEqual(_kinds("public X P { get; }", "with // c", "{ Y = 1 };", "Run();")[1], [("member", 0, ["public X P { get; }", "with // c", "{ Y = 1 };"]), ("statements", 3, ["Run();"])])
         self.assertEqual([kind for kind, _, _ in _kinds("public X P { get; }", "switch (a) { }", "class T { }")[1]], ["member", "statements", "type"])
+        # A variable can have the name with.
+        for line in ("with = 1;", "with++;", "with.Run();", "with(1);", "with [0] = 1;"):
+            with self.subTest(line=line):
+                self.assertEqual([kind for kind, _, _ in _kinds("public X P { get; }", line)[1]], ["member", "statements"])
 
     def test_static_readonly_field_then_statements(self):
         _, parts = _kinds("static readonly Filter F = Filter.All(", "    A,", "    B);", "",
@@ -355,6 +360,18 @@ class RenderTests(unittest.TestCase):
         # In the namespace itself, which is the last part and keeps its place, a directive is where it was.
         self.assertNotIn("restore", rs.render(_sample("[assembly: A]", "namespace My;", "#nullable disable", "class T { }"), 1))
 
+    def test_a_using_directive_in_another_place_keeps_its_directives(self):
+        top = ("#nullable enable // a", "global using A = List<T?>;", "#nullable disable", "using B = X.B;", "#pragma warning disable C", "class T { }")
+        reset = "#nullable restore\n#pragma warning restore\n"
+        moved = [f'{reset}#nullable enable // a\n#line 11 "README.md"\nusing A = List<global::ReadmeSamples.Sample00{{}}.T?>;\n#line default\n{reset}',
+                 f'{reset}#nullable enable // a\n#nullable disable\n#line 13 "README.md"\nusing B = X.B;\n#line default\n{reset}']
+        after = "#nullable enable // a\n#nullable disable\n#pragma warning disable C\n#line default\n"
+        self.assertIn(f'#pragma warning disable C\n{moved[0].format(1)}{after}namespace ', rs.render(_sample(*top), 1))
+        # The same for an alias that goes into the namespace.
+        text = _render(("global using B = X.Other;",), top)[1]
+        self.assertIn(f"{{\n{moved[1]}{after}", text)
+        self.assertIn(moved[0].format(2), text[:text.index("\nnamespace ")])
+
     def test_directives_at_the_top_only_hold_for_the_whole_file(self):
         self.assertNotIn("restore", rs.render(_sample("#nullable disable", "using X;", "#pragma warning disable A", "Run();", "class T { }"), 1))
 
@@ -497,6 +514,38 @@ class RenderTests(unittest.TestCase):
                 text, = _render(lines, prelude=prelude)
                 self.assertEqual(_usings(text), expected)
                 self.assertEqual(attribute in text, attribute in lines)
+
+    def test_an_alias_with_another_target_than_a_global_one_is_in_the_namespace(self):
+        start = "namespace ReadmeSamples.Sample00{}\n{{\n#line 10 \"README.md\"\nusing A = {};\n#line default\n"
+        texts = _render(("global using A = X.One;",), ("using A = T;", "class T { }"), ("global using A = T;", "class T { }"), ("using A = global::X.One;",),
+                        ("using A = X.Two;", "namespace My; class V { }", "class W { }"), ("using A = X.Two;", "[assembly: A]"), ("using C = X.C;",),
+                        ("using C = ReadmeSamples.P;",), prelude=("global using C = ReadmeSamples.P;", "namespace ReadmeSamples;", "class P { }"))
+        self.assertIn(start.format(2, "global::ReadmeSamples.Sample002.T"), texts[1])
+        self.assertIn(start.format(3, "global::ReadmeSamples.Sample003.T"), texts[2])
+        self.assertIn('#line 11 "README.md"\nnamespace ReadmeSamples.Sample005.My;\n#line 10 "README.md"\nusing A = X.Two;\n#line default\n'
+                      '#line 11 "README.md"\n              class V { }\nclass W { }\n', texts[4])
+        # An attribute of the assembly stands above the namespace, so the compiler reports the two meanings of the name.
+        self.assertLess(texts[5].index("using A = X.Two;"), texts[5].index("[assembly: A]"))
+        self.assertIn(start.format(7, "X.C").replace(" A ", " C "), texts[6])
+        for text in (texts[3], texts[7]):
+            self.assertEqual(_usings(text), [])
+
+    def test_an_alias_that_no_other_sample_has_as_a_global_one_stays_at_the_top(self):
+        for samples in (
+            (("global using A = T;", "class T { }"), ("using A = X.T;",)),
+            (("using A = X.One;",), ("using A = X.Two;",)),
+            # The compiler reports this, as it would in the project of a consumer.
+            (("Run();",), ("global using A = X.One;", "using A = X.Two;")),
+            (("global using A = X.One;",), ("using A = X.Two;", '[assembly: B($"{A.C}")]')),
+            (("Run();",), ("using D = X.Other;",)),
+        ):
+            with self.subTest(samples=samples):
+                text = _render(*samples, prelude=("using D = X.D;", "namespace ReadmeSamples;", "class P { }"))[1]
+                top = [line for line in _usings(text[:text.index("\nnamespace ")]) if line != "using global::ReadmeSamples;"]
+                self.assertEqual(top, [line for line in samples[1] if "using" in line])
+        # The target counts with its full name.
+        shared = _render(("global using A = P;",), ("using A = ReadmeSamples.P;",), prelude=("namespace ReadmeSamples;", "class P { }"))
+        self.assertEqual([_usings(text) for text in shared], [["global using A = global::ReadmeSamples.P;"], []])
 
     def test_a_global_alias_is_in_one_sample_only(self):
         alias = "using A = X.One;"

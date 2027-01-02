@@ -30,7 +30,7 @@ The conventions:
   a using that only this attribute misses shows in the first of those samples only. Comments and spaces do not count,
   but the same text is another attribute when a name in it is another using alias, or a type that only one of the
   samples declares. A global using holds for all samples, unless it names what its own sample declares, and an alias
-  that is a global one of another sample is left out;
+  that is a global one of another sample is left out. An alias with another target than that one goes into the namespace;
 - at the top of the file, a type or a namespace that the sample or the prelude declares gets its full name, as the sample
   compiles in a namespace of its own (csharp_names.py). A package can have the namespace too, so such a using directive
   names both, and Namespaces.cs declares it for when no package does;
@@ -77,9 +77,9 @@ UNCLOSED_FENCE_EXIT = 3
 DIRECTIVE_RE = re.compile(r"^\s*#")
 # The directives that hold until another one.
 STATE_RE = re.compile(r"^#\s*(nullable|pragma\s+warning)\b")
-# What no statement or declaration starts with: the line goes on with the one before it, as in the value of a property. A
-# switch without a bracket behind it is no statement.
-GOES_ON_RE = re.compile(r"[=.,?:;|&^%<>]|(with|switch)\b(?!\s*\()")
+# What no statement or declaration starts with: the line goes on with the one before it, as in the value of a property. In an
+# expression, a brace follows with or switch: `with = 1;` is about a variable, and `switch (x)` a statement.
+GOES_ON_RE = re.compile(r"[=.,?:;|&^%<>]|(with|switch)\b(?=\s*(?:\{|$))")
 # record and union are names too, so the name of the type has to follow; delegate* is the type of a pointer.
 TYPE_RE = re.compile(r"^((public|internal|private|protected|file|sealed|static|abstract|closed|partial|readonly|ref|unsafe|new)\s+)*"
                      r"((class|struct|interface|enum|namespace)\b|delegate\b(?!\s*\*)|(record|union)(?=\s+[@\w]))")
@@ -350,8 +350,13 @@ class Assembly:
             leading, parts = parts_of(sample)
             declared = _declared(parts)
             for directive in leading:
-                if directive.alias and directive.holds_for_all(declared):
-                    self.aliases.setdefault(directive.same_alias(), number)
+                # A prelude compiles as it is, so all of its aliases are global ones.
+                if directive.alias and (directive.holds_for_all(declared) or directive.is_global and number == 0):
+                    self.aliases.setdefault(directive.same_alias([(self.prelude, "ReadmeSamples")]), number)
+
+    def has_alias(self, name: str, number: int) -> bool:
+        """Whether a prelude or another sample than this one has a global alias with a name."""
+        return any(alias == name and other != number for (alias, _), other in self.aliases.items())
 
     def namespaces_file(self) -> str:
         """A file that declares these namespaces, as the using directive can only name a namespace that exists."""
@@ -359,20 +364,29 @@ class Assembly:
                         *(f"namespace {name} {{ }}\n" for name in sorted(self.namespaces))])
 
 
+def _attribute_code(parts: list[Part]) -> str:
+    """The code of the assembly attributes, also the code in their interpolated strings."""
+    return csharp_text.masked("\n".join(line for part in parts if part.kind == "assembly" for line in part.lines), holes=True)
+
+
+def _names_alias(code: str, alias: str) -> bool:
+    """Whether the code of attributes can name an alias: an attribute has its name without Attribute too."""
+    return not {alias, alias.removesuffix("Attribute")}.isdisjoint(re.findall(r"\w+", code))
+
+
 def _with_attributes(leading: 'list[csharp_names.Leading]', parts: list[Part], scopes: 'list[tuple[csharp_names.Declared, str]]',
                      assembly: Assembly) -> list[Part]:
     """The parts with full names in the assembly attributes, and without the attributes that an earlier sample has. The same
     text is another attribute when a name in it is another alias, or a type that only one of the samples declares."""
-    aliases = [*assembly.aliases, *(directive.same_alias() for directive in leading if directive.alias)]
+    aliases = [*assembly.aliases, *(directive.same_alias(scopes) for directive in leading if directive.alias)]
     kept, own = [], set()
     for part in parts:
         if part.kind == "assembly":
             code = csharp_text.masked("\n".join(part.lines), directives=False)
             names = csharp_names.declared_names(csharp_text.masked("\n".join(part.lines), directives=False, holes=True), scopes)
-            words = set(re.findall(r"\w+", code))
             lines = [line for line, without in zip(part.lines, _codes(part.lines)) if not DIRECTIVE_RE.match(without)]
             own.add(attribute := (_attribute_text(lines), names,
-                                  frozenset(alias for alias in aliases if words & {alias[0], alias[0].removesuffix("Attribute")})))
+                                  frozenset(alias for alias in aliases if _names_alias(code, alias[0]))))
             if attribute in assembly.attributes:
                 continue
             part.lines = csharp_names.full_names("\n".join(part.lines), code, scopes).split("\n")
@@ -381,19 +395,40 @@ def _with_attributes(leading: 'list[csharp_names.Leading]', parts: list[Part], s
     return kept
 
 
-def _top(sample: Sample, number: int, leading: 'list[csharp_names.Leading]', scopes: 'list[tuple[csharp_names.Declared, str]]',
-         assembly: Assembly) -> list[str]:
-    """The directives for the top of the file, with full names for what the sample declares. An alias that is a global one of
-    another sample is left out. A global using that is for this sample only comes last, as C# wants the global ones first."""
-    first, last = [], []
+def _moved(sample: Sample, leading: 'list[csharp_names.Leading]', directive: csharp_names.Leading, text: str) -> list[str]:
+    """A using directive for another place, where the #nullable and #pragma warning directives hold that stand before it in the
+    sample. After it, those of the whole top hold again."""
+    states = [(item.line, item.text) for item in leading if STATE_RE.match(item.text)]
+    if not states:
+        return [_line(sample, directive.line), text]
+    reset = ["#nullable restore", "#pragma warning restore"]
+    return [*reset, *(state for line, state in states if line < directive.line), _line(sample, directive.line), text, "#line default",
+            *reset, *(state for _, state in states)]
+
+
+def _top(sample: Sample, number: int, leading: 'list[csharp_names.Leading]', parts: list[Part],
+         scopes: 'list[tuple[csharp_names.Declared, str]]', assembly: Assembly) -> 'tuple[list[str], list[str]]':
+    """The directives for the top of the file, with full names for what the sample declares, and the ones for the top of its
+    namespace. An alias that is a global one of another sample is left out. When the other one has another target, the alias goes
+    into the namespace, where it comes first, unless an assembly attribute needs it. A global using that is for this sample only
+    comes last, as C# wants the global ones first."""
+    attributes = _attribute_code(parts)
+    first, last, inside = [], [], []
     for directive in leading:
-        if directive.alias and assembly.aliases.get(directive.same_alias(), number) != number:
+        alias = directive.same_alias(scopes)
+        if directive.alias and assembly.aliases.get(alias, number) != number:
             continue
         text, namespace = directive.with_full_names(scopes)
         assembly.namespaces.update([namespace] if namespace else [])
-        place = last if directive.is_global and not directive.holds_for_all(scopes[0][0]) else first
-        place += [_line(sample, directive.line), text]
-    return [*first, *last, "#line default"] if first or last else []
+        if directive.holds_for_all(scopes[0][0]):
+            first += [_line(sample, directive.line), text]
+        elif directive.alias and assembly.has_alias(alias[0], number) and not _names_alias(attributes, alias[0]):
+            inside += _moved(sample, leading, directive, text)
+        elif directive.is_global:
+            last += _moved(sample, leading, directive, text)
+        else:
+            first += [_line(sample, directive.line), text]
+    return [*first, *last, *["#line default"] * bool(first or last)], [*inside, *["#line default"] * bool(inside)]
 
 
 def _usings_for_attributes(parts: list[Part], scopes: 'list[tuple[csharp_names.Declared, str]]') -> list[str]:
@@ -404,10 +439,13 @@ def _usings_for_attributes(parts: list[Part], scopes: 'list[tuple[csharp_names.D
     return [f"using global::{scope};" for declared, scope in scopes if any("." not in name for name in declared.types)]
 
 
-def _file(sample: Sample, namespace: str, part: Part) -> list[str]:
-    """The lines of a file-scoped namespace, which gets the name of the sample's namespace in front."""
-    part.lines[0] = FILE_SCOPED_NAMESPACE_RE.sub(lambda match: f"{match.group(1)}namespace {namespace}.{match.group(2)};", part.lines[0], count=1)
-    return _emit(sample, part)
+def _file(sample: Sample, namespace: str, part: Part, usings: list[str]) -> list[str]:
+    """The lines of a file-scoped namespace, which gets the name of the sample's namespace in front, with these using directives
+    at its top."""
+    match = FILE_SCOPED_NAMESPACE_RE.match(part.lines[0])
+    start, rest = f"{match.group(1)}namespace {namespace}.{match.group(2)};", part.lines[0][match.end():]
+    part.lines[0] = " " * match.end() + rest if usings else start + rest
+    return [*([_line(sample, part.numbers[0]), start, *usings] if usings else []), *_emit(sample, part)]
 
 
 def render(sample: Sample, number: int, assembly: 'Assembly | None' = None) -> str:
@@ -419,11 +457,12 @@ def render(sample: Sample, number: int, assembly: 'Assembly | None' = None) -> s
     parts = _with_attributes(leading, parts, scopes, assembly)
     kinds = {kind: [line for part in parts if part.kind == kind for line in _emit(sample, part)]
              for kind in ("assembly", "type", "member", "statements")}
+    top, usings = _top(sample, number, leading, parts, scopes, assembly)
     out = [f"// Sample {number} of {sample.readme}, written by readme_samples.py.", *_checked_symbols(sample),
-           *_top(sample, number, leading, scopes, assembly), *_usings_for_attributes(parts, scopes), *kinds["assembly"]]
+           *top, *_usings_for_attributes(parts, scopes), *kinds["assembly"]]
     if parts and parts[-1].kind == "file":
-        return "\n".join([*out, *_file(sample, namespace, parts[-1])]) + "\n"
-    out += [f"namespace {namespace}", "{", *kinds["type"]]
+        return "\n".join([*out, *_file(sample, namespace, parts[-1], usings)]) + "\n"
+    out += [f"namespace {namespace}", "{", *usings, *kinds["type"]]
     if kinds["member"] or kinds["statements"]:
         out += [f"public partial class {WRAPPER} : global::ReadmeSamples.Prelude", "{", *kinds["member"]]
         if kinds["statements"]:
