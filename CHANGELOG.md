@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.0] - 2027-01-02: packages and tests for more test frameworks
+
+Minor release. The defaults stay as they are, so a package repository changes nothing but its pins, which Renovate updates.
+No job has a new name, and what the family templates write for a repository with a TUnit adapter stays the same.
+
 ### Added
 
 - **Packages for more test frameworks.** `package-ci.yml` and `package-publish` have an input `adapters`, the test
@@ -599,7 +604,8 @@ Linux and the Codecov OIDC upload.
 - **actionlint** and **script test** workflows; zizmor and CodeQL now run on every change, so all four can be
   required status checks.
 
-[unreleased]: https://github.com/JohnVerheij/assertions-ci/compare/v2.0.0...HEAD
+[unreleased]: https://github.com/JohnVerheij/assertions-ci/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/JohnVerheij/assertions-ci/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/JohnVerheij/assertions-ci/compare/v1.15.0...v2.0.0
 [1.15.0]: https://github.com/JohnVerheij/assertions-ci/compare/v1.14.0...v1.15.0
 [1.14.0]: https://github.com/JohnVerheij/assertions-ci/compare/v1.13.0...v1.14.0
