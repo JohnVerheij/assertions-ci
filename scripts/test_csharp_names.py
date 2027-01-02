@@ -201,6 +201,9 @@ class FullNamesTests(unittest.TestCase):
             # The name of the alias CAttribute is C for an attribute only.
             ("[assembly: C, CAttribute, C(typeof(C), typeof(CAttribute))]", "[assembly: _C, _CAttribute, _C(typeof(C), typeof(_CAttribute))]"),
             ("[assembly: @C, C.D, C::D]", None),
+            # nameof gives the last name, so only that one has to stay.
+            ("[assembly: B(nameof(A), nameof ( @A ), nameof(A.B), nameof(A::B), typeof(A), nameof(B) + (A)1)]",
+             "[assembly: B(nameof(A), nameof ( @A ), nameof(_A.B), nameof(_A::B), typeof(_A), nameof(B) + (_A)1)]"),
             # A keyword is no name, also when an alias has the same one with an @.
             ("[assembly: B(int.X, int . X, @int . X)]", "[assembly: B(int.X, int . X, @_int . X)]"),
         ):

@@ -537,7 +537,7 @@ class RenderTests(unittest.TestCase):
             (("using A = X.Two;", "[assembly: A]"), ("using __ReadmeSampleA = X.Two;", "[assembly: __ReadmeSampleA]")),
             (("global using A = T;", "[assembly: B(A = 1, C = A.D)] class T { }"),
              ("using __ReadmeSampleA = global::ReadmeSamples.Sample001.T;", "[assembly: B(A = 1, C = __ReadmeSampleA.D)]")),
-            (("using unsafe @A = int*;", '[assembly: B($"{nameof(@A)} A")]'), ("using unsafe @__ReadmeSampleA = int*;", '[assembly: B($"{nameof(@__ReadmeSampleA)} A")]')),
+            (("using unsafe @A = int*;", '[assembly: B($"{nameof(@A.B)} A", nameof(A))]'), ("using unsafe @__ReadmeSampleA = int*;", '[assembly: B($"{nameof(@__ReadmeSampleA.B)} A", nameof(A))]')),
             (("using AAttribute = X.Two;", "[assembly: A, B(typeof(A))]"), ("using __ReadmeSampleAAttribute = X.Two;", "[assembly: __ReadmeSampleA, B(typeof(A))]")),
         ):
             for others in (("global using A = X.One; global using AAttribute = X.One;",), ()), ((), ("global using A = X.One; global using AAttribute = X.One;",)):

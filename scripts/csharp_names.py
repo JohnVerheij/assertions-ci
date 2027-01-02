@@ -25,6 +25,8 @@ DECLARATION_RE = re.compile(
 # A constraint of a delegate: a parameter can have the name `where` too.
 CONSTRAINT_RE = re.compile(rf"\bwhere\s+{WORD}\s*:")
 DELEGATE_NAME_RE = re.compile(rf"({WORD})\s*(?:<[^<>]*>\s*)?$")
+# What stands before the name in a nameof.
+NAMEOF_RE = re.compile(r"\bnameof\s*\(\s*@?$")
 # The words that can stand before a type. After any other word, a name is the one of a part of a tuple.
 BEFORE_TYPE = ("new", "ref", "in", "out", "readonly")
 # The keywords of C#: a name only with an @ in front.
@@ -248,7 +250,9 @@ def alias_places(code: str, alias: str) -> 'set[int]':
 
 
 def with_prefix(text: str, code: str, aliases: Iterable[str], prefix: str) -> str:
-    """The text of attributes with a prefix for the names of these using aliases."""
+    """The text of attributes with a prefix for the names of these using aliases. nameof(A) gives the name of the alias, so it
+    stays as it is."""
     for place in sorted(set().union(*(alias_places(code, alias) for alias in aliases)), reverse=True):
-        text = text[:place] + prefix + text[place:]
+        if not (NAMEOF_RE.search(code[:place]) and re.match(r"\w+\s*\)", code[place:])):
+            text = text[:place] + prefix + text[place:]
     return text
